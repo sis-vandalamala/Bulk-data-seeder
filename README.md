@@ -274,13 +274,23 @@ When the logged-in org is an Anesthesia Billing entity, the Target Tracker list 
 | Target Tracker | Server Action | Flow |
 |----------------|---------------|------|
 | Financial Clearance | `financialClearance` | Create case (status Scheduled) |
-| Coding/Charge Entry | `anesCodingChargeEntry` | Create → Verification Complete (`AnesthesiaBilling/InsuranceTracker/SaveBulkInsuranceVerification`) → Clinical Documentation (`POST CDMDocument/{caseId}`, status Performed, anesthesia/operative times) |
-| Insurance Billing / Patient Statements / Balance/Reconciliation / Remittance Posting | — | Not supported yet (Anes coding/charge entry is not automated) |
+| Clinical Documentation | `clinicalDocumentation` | Create → Verification Complete (`AnesthesiaBilling/InsuranceTracker/SaveBulkInsuranceVerification`) |
+| Coding/Charge Entry | `anesCodingChargeEntry` | … → Clinical Documentation (`POST CDMDocument/{caseId}`: status Performed, anesthesia/operative times, Anesthesiologist/CRNA staff row, Documentation Complete) |
+| Insurance Billing | `insuranceBilling` | … → Coding/Charge Entry (`UpdateCaseSatus` 11, `CaseToChargeV2/SavePerformedProcedureV2`, Ready for Bill) with insurance |
+| Patient Statements | `patientStatements` | Same full flow without insurance (self-pay charge) |
+| Balance/Reconciliation | `balanceReconciliation` | Full flow with insurance; every charge also shows in Balance/Reconciliation under its period/batch |
+| Remittance Posting | — | Not supported yet |
 
+- Every Anes case is listed in Clinical Documentation from creation until its documentation is complete; the Clinical Documentation target leaves it verified but undocumented.
+- Insured cases are created with non-self-pay procedures (`selfPayTf: false`) so verification, coding and charge entry bill the insurance; self-pay cases keep `selfPayTf: true`.
 - Insured vs self-pay verification is chosen from the case's procedures (`GetCaseInformation.numberOfInsuranceProcedures`).
-- Auto mode only picks fee schedule items mapped to an anesthesia CPT (`mappedAnesthesiaCptCode`); unmapped items cannot be coded.
-- An Anes case passes only when `GetCaseInformation` reports **Performed** after documentation.
-- Manual mode: any Workflow depth ≥ 1 runs verification + documentation (deeper depths are capped, with a warning).
+- "Documentation Complete" needs an Anesthesiologist/CRNA on the Anesthesia department staff; the seeder uses the org's first Anesthesiologist (else CRNA) from `StaffList/GetStaffForOrganization`. The same person is the charge's Anes/CRNA.
+- Charge amount and units are calculated like the app (`calculateAnesthesiaBillingAmount`): (ASA/CMS base units + risk units) × charge per base unit + time units (duration ÷ time interval, rounded per the formula) × charge per time unit, using the case's insurance default formula or the org default (`AnesthesiaFormula/InsurancePlanDefaultFormula`).
+- Procedures without an anesthesia CPT can be charged too, as the app allows ("No Mapped Anesthesia Code" → No): they become regular charges with 1 unit and the CPT amount entered in the UI, else the fee schedule amount, else $200.
+- Auto mode prefers procedures with an anesthesia CPT (mapped, or status "Anesthesia") when the org has an active revenue formula; otherwise it uses the org's regular procedures. An org with only anesthesia procedures and no formula stops before creating anything (the app cannot charge those either).
+- Some procedures (e.g. J2995 in Anes_Bill010) make `SavePerformedProcedureV2` answer "The charge with CPT® … was not saved because of an unexpected error." even though the charge is posted and the case is Ready for Bill — the app shows the same message. The seeder passes such a case with a warning when it is Ready for Bill, and fails it otherwise.
+- An Anes case passes only when `GetCaseInformation` reports **Performed** after documentation and **Ready for Bill** after charge entry.
+- Manual mode Workflow steps for Anes orgs: Create Case → Verify → Document → Code/Charge (insurance "Create" lands in Insurance Billing + Balance/Reconciliation, otherwise Patient Statements).
 
 #### Case validation
 

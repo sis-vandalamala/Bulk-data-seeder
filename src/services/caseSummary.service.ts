@@ -619,7 +619,17 @@ export async function createCaseSummary({
 			return proc;
 		});
 	}
-	if (isAnesthesiaBilling) delete (payload as any).primaryPhysician; // not part of the Anes Billing UI payload
+	if (isAnesthesiaBilling) {
+		delete (payload as any).primaryPhysician; // not part of the Anes Billing UI payload
+		// The Anes template was captured from a self-pay case (selfPayTf true on every procedure). A case with an
+		// attached insurance must bill it: self-pay procedures make the case all self-pay, so verification, coding and
+		// charge entry would skip the insurance and the charge could never reach Insurance Billing.
+		const insured = Array.isArray((payload as any).caseInsurances)
+			&& (payload as any).caseInsurances.some((ci: any) => ci && ci.patientInsurance && Number(ci.patientInsurance.patientInsuranceId) > 0);
+		if (Array.isArray(payload.caseProcedures)) {
+			payload.caseProcedures = payload.caseProcedures.map((p: any) => ({ ...p, selfPayTf: !insured }));
+		}
+	}
 	const url = `${base}${CASE_SUMMARY_ENDPOINT}`;
 	const attemptRequest = async () => postJson(url, payload, timeoutMs, buildHeaders(token), logFn);
 	let lastErr: any = null;

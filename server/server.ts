@@ -1,6 +1,6 @@
 import express from 'express';
 import path from 'path';
-import { loginUser, logoutUser } from './auth';
+import { loginUser, logoutUser, getUserOrganizations, setSessionOrganization, entityTypeLabel, ENTITY_TYPE_ANESTHESIA_BILLING } from './auth';
 import { setGlobalApiLogger, describeApiError } from '../src/utils/api';
 import { postJson } from '../src/utils/api';
 import { createBasicPatients, CASE_STAGE_LABELS, isUsableAppointmentType } from '../src/services/patient.service';
@@ -47,11 +47,39 @@ app.post('/login', async (req, res) => {
 			(req.app.locals as any).token = out.token;
 			(req.app.locals as any).orgId = out.orgId;
 			(req.app.locals as any).isAnesthesiaBilling = !!(out as any).isAnesthesiaBilling;
+			(req.app.locals as any).apiUrl = apiUrl;
+			(req.app.locals as any).organizations = (out as any).organizations || [];
 		}
 		// include any recorded logs from login in the response
 		res.json(Object.assign({}, out, { logs: instanceLogs }));
 	} catch (e: any) {
 		res.status(500).json({ ok: false, error: e && e.message ? e.message : String(e) });
+	}
+});
+
+// Change Login Location: re-bind the session to another organization without logging in again
+app.post('/change-org', async (req, res) => {
+	const locals = req.app.locals as any;
+	const token = locals.token || (req.headers as any).token;
+	const apiUrl = (req.body && req.body.apiUrl) || locals.apiUrl;
+	const orgId = Number(req.body && req.body.orgId);
+	if (!token || !apiUrl) return res.status(401).json({ ok: false, error: 'Not logged in' });
+	if (!orgId) return res.status(400).json({ ok: false, error: 'orgId is required' });
+	const busy = runningJob();
+	if (busy) return res.status(409).json({ ok: false, error: `A run is in progress (${busy.completed}/${busy.total} done). Change the location after it finishes.` });
+	try {
+		let orgs: any[] = Array.isArray(locals.organizations) && locals.organizations.length ? locals.organizations : [];
+		if (!orgs.length) { try { orgs = await getUserOrganizations(apiUrl, token); locals.organizations = orgs; } catch (e) { orgs = []; } }
+		const org = orgs.find((o: any) => o.id === orgId);
+		if (orgs.length && !org) return res.status(400).json({ ok: false, error: `Organization ${orgId} is not one of your login locations` });
+		const sessionInfo: any = await setSessionOrganization(apiUrl, token, orgId);
+		if (sessionInfo && sessionInfo.setSessionOrgSuccessful === false) throw new Error('The API refused to switch the session to this organization');
+		const entityType = org ? org.entityType : undefined;
+		locals.orgId = orgId;
+		locals.isAnesthesiaBilling = entityType === ENTITY_TYPE_ANESTHESIA_BILLING;
+		return res.json({ ok: true, orgId, orgName: org ? org.name : undefined, entityType, entityTypeLabel: entityTypeLabel(entityType), isAnesthesiaBilling: locals.isAnesthesiaBilling });
+	} catch (e: any) {
+		return res.status(502).json({ ok: false, error: `Could not change login location: ${describeApiError(e)}` });
 	}
 });
 
@@ -85,18 +113,29 @@ const TRACKER_TARGETS: Record<string, TrackerTarget> = {
 };
 const MANUAL_DEPTH_TRACKER = ['Financial Clearance Tracker', 'Cases to Code Tracker', 'Charge Entry Tracker', 'Insurance Billing / Balance-Reconciliation Tracker'];
 
-// Anesthesia Billing desktop trackers. Depth 1 = Verification Complete + Clinical Documentation (Performed),
-// which lands the case in the combined Coding/Charge Entry tracker. Anes coding/charge entry is not automated yet.
+// Anesthesia Billing desktop trackers:
+//   0 Create Case -> [Financial Clearance]
+//   1 Verification Complete -> [Clinical Documentation]
+//   2 Documented (Performed + Documentation Complete) -> [Coding/Charge Entry]
+//   3 Coded/charged, Ready for Bill -> [Insurance Billing + Balance/Reconciliation] (insured) or [Patient Statements] (self-pay)
 const ANES_TRACKER_TARGETS: Record<string, TrackerTarget> = {
 	financialClearance: { label: 'Financial Clearance Tracker', flowDepth: 0, insurance: 'create' },
-	anesCodingChargeEntry: { label: 'Coding/Charge Entry Tracker', flowDepth: 1, insurance: 'create' },
+	clinicalDocumentation: { label: 'Clinical Documentation Tracker', flowDepth: 1, insurance: 'create' },
+	anesCodingChargeEntry: { label: 'Coding/Charge Entry Tracker', flowDepth: 2, insurance: 'create' },
+	insuranceBilling: { label: 'Insurance Billing Tracker', flowDepth: 3, insurance: 'create' },
+	balanceReconciliation: { label: 'Balance/Reconciliation Tracker', flowDepth: 3, insurance: 'create' },
+	patientStatements: { label: 'Patient Statements Tracker', flowDepth: 3, insurance: 'none' },
+	// clinical / legacy action names mapped to the matching Anes tracker
 	createBasicPatients: { label: 'Financial Clearance Tracker', flowDepth: 0, insurance: 'create' },
-	casesToCodeTracker: { label: 'Coding/Charge Entry Tracker', flowDepth: 1, insurance: 'create' },
-	chargeEntryTracker: { label: 'Coding/Charge Entry Tracker', flowDepth: 1, insurance: 'create' },
-	dischargeCases: { label: 'Coding/Charge Entry Tracker', flowDepth: 1, insurance: 'create' },
-	casesToCode: { label: 'Coding/Charge Entry Tracker', flowDepth: 1, insurance: 'create' },
+	casesToCodeTracker: { label: 'Coding/Charge Entry Tracker', flowDepth: 2, insurance: 'create' },
+	chargeEntryTracker: { label: 'Coding/Charge Entry Tracker', flowDepth: 2, insurance: 'create' },
+	dischargeCases: { label: 'Coding/Charge Entry Tracker', flowDepth: 2, insurance: 'create' },
+	casesToCode: { label: 'Coding/Charge Entry Tracker', flowDepth: 2, insurance: 'create' },
+	chargeEntry: { label: 'Balance/Reconciliation Tracker', flowDepth: 3, insurance: 'create' },
+	patientStatementsTracker: { label: 'Patient Statements Tracker', flowDepth: 3, insurance: 'none' },
 };
-const ANES_MAX_DEPTH = 1;
+const ANES_MAX_DEPTH = 3;
+const ANES_MANUAL_DEPTH_TRACKER = ['Financial Clearance Tracker', 'Clinical Documentation Tracker', 'Coding/Charge Entry Tracker'];
 
 type SeedFailure = { index: number; patientName?: string; patientId?: number; caseSummaryId?: number; stage?: string; error: string };
 type SeedJob = {
@@ -156,8 +195,10 @@ app.post('/seed', (req, res) => {
 	const target = isAnes ? ANES_TRACKER_TARGETS[actionStr] : TRACKER_TARGETS[actionStr];
 	if (!target) {
 		const msg = isAnes && TRACKER_TARGETS[actionStr]
-			? `"${TRACKER_TARGETS[actionStr].label}" is not supported for Anesthesia Billing orgs yet — Anes coding/charge entry is not automated. Choose Financial Clearance or Coding/Charge Entry.`
-			: `Unknown workflow action "${actionStr}"`;
+			? `"${TRACKER_TARGETS[actionStr].label}" is not available for Anesthesia Billing orgs.`
+			: (!isAnes && ANES_TRACKER_TARGETS[actionStr]
+				? `"${ANES_TRACKER_TARGETS[actionStr].label}" is only available for Anesthesia Billing orgs.`
+				: `Unknown workflow action "${actionStr}"`);
 		return res.status(400).json({ ok: false, error: msg });
 	}
 	const busy = runningJob();
@@ -169,9 +210,7 @@ app.post('/seed', (req, res) => {
 	const job: SeedJob = {
 		runId,
 		status: 'running',
-		targetTracker: isAuto ? target.label : (isAnes
-			? (requestedDepth >= 1 ? 'Coding/Charge Entry Tracker' : 'Financial Clearance Tracker')
-			: (MANUAL_DEPTH_TRACKER[Math.max(0, Math.min(3, requestedDepth))] || target.label)),
+		targetTracker: isAuto ? target.label : ((isAnes ? ANES_MANUAL_DEPTH_TRACKER : MANUAL_DEPTH_TRACKER)[Math.max(0, Math.min(3, requestedDepth))] || target.label),
 		total,
 		completed: 0,
 		passed: 0,
@@ -182,11 +221,8 @@ app.post('/seed', (req, res) => {
 		logs: [],
 		startedAt: Date.now(),
 	};
-	if (!isAnes && !isAuto && requestedDepth >= 3) {
+	if (!isAuto && requestedDepth >= 3) {
 		job.targetTracker = String(opts.insuranceType || '').toLowerCase() === 'create' ? 'Insurance Billing / Balance-Reconciliation Tracker' : 'Patient Statements Tracker';
-	}
-	if (isAnes && requestedDepth > ANES_MAX_DEPTH) {
-		job.warnings.push('Anesthesia Billing org: coding/charge entry is not automated yet, so cases stop in the Coding/Charge Entry tracker (verified + documented as Performed).');
 	}
 	rememberJob(job);
 	const logger = (entry: any) => { try { job.logs.push(entry); } catch (e) {} };
@@ -256,7 +292,6 @@ app.post('/seed', (req, res) => {
 				logFn: logger,
 				extraHeaders,
 				username: opts.username,
-				// Anes Billing: only case creation is supported for now (skip discharge / coding / charge entry)
 				flowDepth: isAnes ? Math.min(requestedDepth, ANES_MAX_DEPTH) : requestedDepth,
 				mode: opts.mode,
 				periodBatchMode: isAuto ? 'auto' : (opts.periodBatch as 'select' | 'create' | undefined),

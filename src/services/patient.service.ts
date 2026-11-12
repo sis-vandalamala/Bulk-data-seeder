@@ -6,7 +6,7 @@ import { postJson, getJson, ApiLogEntry, describeApiError } from '../utils/api';
 import createCaseSummary, { getCaseSummaryTemplateDefaults } from './caseSummary.service';
 import { requestRecordLock, releaseRecordLock, getPeriodBatches, createPeriod, createBatch, getRoomsForOrganization, getAppointmentTypeNameAndID, getFeeSchedules, getExternalFacilities } from './support.service';
 import { runDischargeFlow } from './discharge.service';
-import { verifyAnesthesiaCase, documentAnesthesiaCase, getAnesthesiaCaseStatus } from './anesthesiaBilling.service';
+import { verifyAnesthesiaCase, documentAnesthesiaCase, getAnesthesiaCaseStatus, codeChargeAnesthesiaCase, resolveAnesthesiaProvider, type AnesthesiaProvider } from './anesthesiaBilling.service';
 import codingChargeEntry, { type ChargeEntryPeriodBatch } from './codingChargeEntry.service';
 import { insertInsuranceGemini, createInsertInsurancePayload, type InsuranceInsertOverrides, type CreateInsuranceResult } from './insurance.service';
 import type { IGetDuplicatePatient } from '../models/getDuplicatePatients.interface';
@@ -529,7 +529,7 @@ export type CreateBasicPatientsOptions = {
 	onCaseStage?: (index: number, stage: CaseStage) => void;
 };
 
-export type CaseStage = 'findPatient' | 'getPatient' | 'recordLock' | 'createPatient' | 'createCase' | 'discharge' | 'casesToCode' | 'chargeEntry' | 'insuranceVerification' | 'clinicalDocumentation';
+export type CaseStage = 'findPatient' | 'getPatient' | 'recordLock' | 'createPatient' | 'createCase' | 'discharge' | 'casesToCode' | 'chargeEntry' | 'insuranceVerification' | 'clinicalDocumentation' | 'anesCodingChargeEntry';
 
 export const CASE_STAGE_LABELS: Record<CaseStage, string> = {
 	findPatient: 'Find patient (GetDuplicatePatients)',
@@ -541,7 +541,8 @@ export const CASE_STAGE_LABELS: Record<CaseStage, string> = {
 	casesToCode: 'Cases to Code',
 	chargeEntry: 'Charge Entry',
 	insuranceVerification: 'Insurance verification (Financial Clearance)',
-	clinicalDocumentation: 'Clinical documentation (Performed)',
+	clinicalDocumentation: 'Clinical documentation (Performed + Documentation Complete)',
+	anesCodingChargeEntry: 'Coding/Charge Entry (Ready for Bill)',
 };
 
 export type CaseRunTotals = { total: number; completed: number; passed: number; failed: number };
@@ -656,6 +657,7 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 	let roomsList: any[] = [];
 	let apptTypesList: any[] = [];
 	let feeSchedulesList: any[] = [];
+	let anesSetupError: string | undefined;
 	try {
 		const rr: any = await getRoomsForOrganization(token, apiBaseUrl);
 		roomsList = Array.isArray(rr) ? rr : (Array.isArray(rr?.rooms) ? rr.rooms : []);
@@ -681,15 +683,36 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 			const forOrg = facilityId ? active.filter((f: any) => f.organizationId === undefined || Number(f.organizationId) === Number(facilityId)) : active;
 			feeSchedulesList = forOrg.length ? forOrg : active;
 			if (opts.isAnesthesiaBilling) {
-				// Anes Billing coding needs a surgical CPT mapped to an anesthesia CPT (mappedAnesthesiaProcedure);
-				// unmapped items (e.g. "Surg2") cannot be added to performed procedures.
-				const mapped = feeSchedulesList.filter((f: any) => f && (f.mappedAnesthesiaCptCode || f.mappedAnesthesiaProcedure || f.mappedAnesthesiaCptProcedureId));
-				if (mapped.length) feeSchedulesList = mapped;
-				else runWarnings.push(`No fee schedule in org ${facilityId ?? '?'} is mapped to an anesthesia CPT — Anes Billing cases cannot be coded/charged.`);
+				// Prefer procedures with an anesthesia CPT (mapped, or an "Anesthesia" item): their amount comes from the
+				// revenue formula. Without one the app still allows the charge as a regular one (typed amount, 1 unit).
+				const isAnesItem = (f: any) => !!(f && (f.status === 'Anesthesia' || f.mappedAnesthesiaCptCode || f.mappedAnesthesiaProcedure || f.mappedAnesthesiaCptProcedureId));
+				// An anesthesia item can only be charged when the org has an active revenue formula (without one the app keeps Done disabled)
+				let hasFormula = true;
+				if (flowDepthValue >= 3) {
+					try {
+						const fl: any = await getJson(`${base}/api/AnesthesiaBilling/AnesthesiaFormula/List/Revenue/false`, 20000, { token, Accept: 'application/json' }, logFn);
+						hasFormula = Array.isArray(fl) && fl.some((f: any) => f && f.activeTf !== false);
+					} catch (e) { hasFormula = true; /* unknown: keep preferring anesthesia items */ }
+				}
+				const anesItems = feeSchedulesList.filter(isAnesItem);
+				const regularItems = feeSchedulesList.filter((f: any) => !isAnesItem(f));
+				if (anesItems.length && hasFormula) feeSchedulesList = anesItems;
+				else if (flowDepthValue >= 3) {
+					if (regularItems.length) {
+						feeSchedulesList = regularItems;
+						runWarnings.push(anesItems.length
+							? `Org ${facilityId ?? '?'} has anesthesia CPTs but no active anesthesia revenue formula, so cases use its regular procedures, charged as regular charges (1 unit; CPT amount from the UI, else the fee schedule amount, else $200).`
+							: `No fee schedule in org ${facilityId ?? '?'} has an anesthesia CPT, so charges are entered as regular charges (1 unit; CPT amount from the UI, else the fee schedule amount, else $200).`);
+					} else {
+						anesSetupError = `Org ${facilityId ?? '?'} only has anesthesia procedures but no active anesthesia revenue formula, so no charge can be calculated. Add a formula (Application Settings > Anesthesia Billing > Anesthesia Formula) or a regular procedure to the fee schedule.`;
+					}
+				} else if (anesItems.length) feeSchedulesList = anesItems;
 			}
 		} catch (e) {
 			runWarnings.push(`Could not load fee schedules: ${describeApiError(e)}`);
 		}
+		// stop before creating anything: every case would fail at charge entry
+		if (anesSetupError) throw new Error(anesSetupError);
 		if (!feeSchedulesList.length) runWarnings.push(`No fee schedules returned for org ${facilityId ?? '?'} — cases use the template CPT, which may not exist in this org.`);
 	}
 	const findApptType = (id?: number) => (typeof id === 'number' ? apptTypesList.find((a) => extractApptTypeId(a) === id) : undefined);
@@ -740,6 +763,19 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 		} catch (e) {
 			placeOfService = undefined; // keep template values
 			runWarnings.push(`Could not load external facilities (place of service): ${describeApiError(e)}`);
+		}
+	}
+	// Anes Billing: the org's Anesthesiologist/CRNA documents the case (needed for Documentation Complete) and is the charge's Anes/CRNA
+	let anesProvider: AnesthesiaProvider | undefined;
+	if (opts.isAnesthesiaBilling && flowDepthValue >= 2) {
+		try {
+			anesProvider = await resolveAnesthesiaProvider(apiBaseUrl, token, logFn);
+		} catch (e) {
+			runWarnings.push(`Could not load the org's staff list (Anesthesiologist/CRNA): ${describeApiError(e)}`);
+		}
+		if (!anesProvider) {
+			if (flowDepthValue >= 3) throw new Error(`Org ${facilityId ?? '?'} has no Anesthesiologist or CRNA staff member, and Anes charges require one (Anes/CRNA). Add one in the org's staff configuration.`);
+			runWarnings.push(`Org ${facilityId ?? '?'} has no Anesthesiologist or CRNA staff member, so documentation cannot be marked complete: cases reach Coding/Charge Entry but also stay listed in Clinical Documentation.`);
 		}
 	}
 	const pickAutoName = isAutoMode ? createAutoNameFactory() : null;
@@ -939,19 +975,45 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 
 			const passPatientId = firstValidNumber([patientSource && patientSource.patientId, thisPid]) as number;
 			if (opts.isAnesthesiaBilling) {
-				// Anesthesia Billing: Financial Clearance -> Verification Complete -> Clinical Documentation -> Coding/Charge Entry tracker
+				// Anesthesia Billing: Financial Clearance -> (Verification Complete) Clinical Documentation
+				//   -> (Performed + Documentation Complete) Coding/Charge Entry -> (Ready for Bill) Insurance Billing / Patient Statements
 				if (flowDepthValue >= 1) {
 					enter('insuranceVerification');
 					await verifyAnesthesiaCase(apiBaseUrl, token, caseSummaryId, logFn);
 					done('insuranceVerification');
+				}
+				if (flowDepthValue >= 2) {
 					enter('clinicalDocumentation');
-					await documentAnesthesiaCase(apiBaseUrl, token, caseSummaryId, opts.facilityId, logFn);
+					await documentAnesthesiaCase(apiBaseUrl, token, caseSummaryId, opts.facilityId, logFn, anesProvider);
 					// confirm the case really is Performed (it only then shows in the Coding/Charge Entry tracker)
-					const finalStatus = await getAnesthesiaCaseStatus(apiBaseUrl, token, caseSummaryId, logFn).catch(() => undefined);
-					if (finalStatus && !/^performed$/i.test(finalStatus)) {
-						throw new Error(`Case ${caseSummaryId} is "${finalStatus}" after documentation (expected Performed), so it will not appear in the Coding/Charge Entry tracker.`);
+					const docStatus = await getAnesthesiaCaseStatus(apiBaseUrl, token, caseSummaryId, logFn).catch(() => undefined);
+					if (docStatus && !/^performed$/i.test(docStatus)) {
+						throw new Error(`Case ${caseSummaryId} is "${docStatus}" after documentation (expected Performed), so it will not appear in the Coding/Charge Entry tracker.`);
 					}
 					done('clinicalDocumentation');
+				}
+				if (flowDepthValue >= 3) {
+					enter('anesCodingChargeEntry');
+					if (!periodBatchOverride) throw new Error('No period/batch was resolved for charge entry.');
+					const charge = await codeChargeAnesthesiaCase(apiBaseUrl, token, caseSummaryId, {
+						periodBatch: periodBatchOverride,
+						provider: anesProvider as AnesthesiaProvider,
+						patientId: passPatientId,
+						cptAmounts: (opts as any).cptAmounts,
+						logFn,
+					});
+					const apiErrors = charge.errors.length ? ` The API reported: ${charge.errors.join('; ')}` : '';
+					const chargeStatus = await getAnesthesiaCaseStatus(apiBaseUrl, token, caseSummaryId, logFn).catch(() => undefined);
+					// unknown status: trust the save only when the API reported no errors
+					const readyForBill = chargeStatus ? /^ready for bill$/i.test(chargeStatus) : !charge.errors.length;
+					if (!readyForBill) {
+						throw new Error(`Case ${caseSummaryId} is "${chargeStatus ?? 'unknown'}" after charge entry (expected Ready for Bill), so it will not reach the billing trackers.${apiErrors}`);
+					}
+					if (charge.errors.length) {
+						// the case is Ready for Bill and in the billing trackers; the app shows the same message for these procedures
+						warnings.push(`Charge entry: the case reached Ready for Bill, but the API also reported: ${charge.errors.join('; ')}`);
+					}
+					done('anesCodingChargeEntry');
 				}
 				out.status = 'passed';
 				return;

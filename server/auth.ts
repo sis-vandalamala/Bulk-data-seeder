@@ -3,6 +3,42 @@ import { postJson, getJson } from '../src/utils/api';
 // Facility entityType values returned by GET /api/enterprise/facility/{id}
 export const ENTITY_TYPE_ANESTHESIA_BILLING = 2;
 
+export type UserOrganization = { id: number; name: string; entityType?: number; entityTypeLabel: string };
+
+export function entityTypeLabel(entityType?: number) {
+	if (entityType === ENTITY_TYPE_ANESTHESIA_BILLING) return 'Anesthesia Billing';
+	if (entityType === 1) return 'Clinical';
+	return entityType === undefined ? 'Unknown' : `Entity type ${entityType}`;
+}
+
+// Organizations the user can log in to (same list as the SIS "Select Login Location" dialog).
+// GET User/UserOrgMap returns a tree rooted at the Enterprise; the enterprise root itself is not a login location.
+export async function getUserOrganizations(apiUrl: string, token: string, logFn?: (entry: import('../src/utils/api').ApiLogEntry) => void): Promise<UserOrganization[]> {
+	const base = resolveBase(apiUrl);
+	const tree = await getJson(`${base}/api/User/UserOrgMap`, 30000, { token, Accept: 'application/json' }, logFn);
+	const out: UserOrganization[] = [];
+	const seen = new Set<number>();
+	const walk = (node: any, depth: number) => {
+		if (!node || typeof node !== 'object') return;
+		const id = Number(node.organizationId);
+		if (depth > 0 && id > 0 && !seen.has(id)) {
+			seen.add(id);
+			const et = typeof node.entityType === 'number' ? node.entityType : undefined;
+			out.push({ id, name: String(node.name || `Org ${id}`).trim(), entityType: et, entityTypeLabel: entityTypeLabel(et) });
+		}
+		(Array.isArray(node.childOrgs) ? node.childOrgs : []).forEach((c: any) => walk(c, depth + 1));
+	};
+	(Array.isArray(tree) ? tree : [tree]).forEach((n: any) => walk(n, 0));
+	out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+	return out;
+}
+
+// Re-bind the existing session to another organization (SIS "Change Login Location")
+export async function setSessionOrganization(apiUrl: string, token: string, orgId: number, logFn?: (entry: import('../src/utils/api').ApiLogEntry) => void) {
+	const base = resolveBase(apiUrl);
+	return postJson(`${base}/api/UserSession/UserSessionOrg/${orgId}`, {}, 30000, { token }, logFn);
+}
+
 function resolveBase(url: string) {
 	if (!url) return url;
 	return String(url).replace(/\/$/, '');
@@ -46,17 +82,26 @@ export async function loginUser(apiUrl: string | undefined, username: string, pa
 			}
 		}
 
-		// Detect organization type: explicit override -> enterprise facility API -> external facilities probe.
+		// Organizations the user can switch to; also gives the org name and its entity type
+		let organizations: UserOrganization[] = [];
+		try { organizations = await getUserOrganizations(base, token as string); } catch (e) { organizations = []; }
+		const currentOrg = orgId ? organizations.find((o) => o.id === orgId) : undefined;
+
+		// Detect organization type: explicit override -> org map entity type -> enterprise facility API -> external facilities probe.
 		// Detection calls are not logged: the enterprise API returns 403 ("Session not connected to Enterprise")
 		// for facility-level sessions, which is expected and handled by the fallback.
 		let entityType: number | undefined = undefined;
 		let isAnesthesiaBilling = false;
-		let orgTypeSource: 'override' | 'enterprise-api' | 'external-facilities' | 'default' = 'default';
+		let orgTypeSource: 'override' | 'org-map' | 'enterprise-api' | 'external-facilities' | 'default' = 'default';
 		const ov = String(orgTypeOverride || '').toLowerCase();
 		if (ov === 'anesthesia' || ov === 'clinical') {
 			isAnesthesiaBilling = ov === 'anesthesia';
 			entityType = isAnesthesiaBilling ? ENTITY_TYPE_ANESTHESIA_BILLING : 1;
 			orgTypeSource = 'override';
+		} else if (currentOrg && typeof currentOrg.entityType === 'number') {
+			entityType = currentOrg.entityType;
+			isAnesthesiaBilling = entityType === ENTITY_TYPE_ANESTHESIA_BILLING;
+			orgTypeSource = 'org-map';
 		} else if (orgId) {
 			const headers = { token, Accept: 'application/json' };
 			try {
@@ -79,7 +124,7 @@ export async function loginUser(apiUrl: string | undefined, username: string, pa
 			}
 		}
 
-		return { ok: true, token, orgId, sessionInfo, entityType, isAnesthesiaBilling, orgTypeSource };
+		return { ok: true, token, orgId, orgName: currentOrg ? currentOrg.name : undefined, sessionInfo, entityType, isAnesthesiaBilling, orgTypeSource, organizations };
 	} catch (err: any) {
 		const msg = err && err.message ? err.message : String(err);
 		return { ok: false, error: msg };

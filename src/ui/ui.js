@@ -210,12 +210,10 @@
     if (!inputEl || !labelEl) return;
     const update = () => {
       const v = Number(inputEl.value);
-      let txt = '';
-      if (v===0) txt = 'Create only (patient + case summary)';
-      else if (v===1) txt = 'Through Discharge';
-      else if (v===2) txt = 'Through Cases-to-Code (no charge entry)';
-      else txt = 'Full: Charge Entry';
-      labelEl.textContent = txt;
+      const texts = isAnesOrg
+        ? ['Create only (patient + case summary)', 'Through Verification Complete', 'Through Clinical Documentation (no charge entry)', 'Full: Coding/Charge Entry (Ready for Bill)']
+        : ['Create only (patient + case summary)', 'Through Discharge', 'Through Cases-to-Code (no charge entry)', 'Full: Charge Entry'];
+      labelEl.textContent = texts[Math.max(0, Math.min(3, v))];
       try { if (typeof updateFlowTrackerHint === 'function') updateFlowTrackerHint(); } catch (e) {}
       try { labelEl.dataset.depth = String(v); } catch (e) {}
       try { inputEl.dataset.depth = String(v); } catch (e) {}
@@ -253,9 +251,14 @@
     const v = Number(flowDepth.value);
     let tracker;
     if (isAnesOrg) {
-      el.textContent = v === 0
-        ? 'Cases will land in: Financial Clearance Tracker'
-        : 'Anes Billing: cases are verified + documented and land in the Coding/Charge Entry Tracker (Anes coding/charge entry is not automated yet).';
+      if (v === 0) tracker = 'Financial Clearance Tracker';
+      else if (v === 1) tracker = 'Clinical Documentation Tracker';
+      else if (v === 2) tracker = 'Coding/Charge Entry Tracker';
+      else {
+        const ins = document.querySelector('input[name="insuranceType"]:checked');
+        tracker = ins && ins.value === 'create' ? 'Insurance Billing + Balance/Reconciliation Trackers' : 'Patient Statements Tracker (self-pay — select Insurance "Create" for Insurance Billing)';
+      }
+      el.textContent = `Cases will land in: ${tracker}`;
       return;
     }
     if (v === 0) tracker = 'Financial Clearance Tracker';
@@ -276,24 +279,46 @@
   const CLINICAL_TRACKER_OPTIONS = autoActionSelect ? autoActionSelect.innerHTML : '';
   const ANES_TRACKER_OPTIONS = [
     '<option value="financialClearance">Financial Clearance Tracker</option>',
+    '<option value="clinicalDocumentation">Clinical Documentation Tracker</option>',
     '<option value="anesCodingChargeEntry">Coding/Charge Entry Tracker</option>',
-    '<option value="insuranceBilling" disabled>Insurance Billing Tracker (not supported yet for Anes Billing)</option>',
-    '<option value="patientStatements" disabled>Patient Statements Tracker (not supported yet for Anes Billing)</option>',
-    '<option value="balanceReconciliation" disabled>Balance/Reconciliation Tracker (not supported yet for Anes Billing)</option>',
+    '<option value="insuranceBilling">Insurance Billing Tracker</option>',
+    '<option value="patientStatements">Patient Statements Tracker</option>',
+    '<option value="balanceReconciliation">Balance/Reconciliation Tracker</option>',
     '<option value="remittancePosting" disabled>Remittance Posting Tracker (not supported yet)</option>',
   ].join('');
+  // Manual workflow step names per org type
+  const FLOW_STEP_LABELS = {
+    clinical: ['Create Case', 'Discharge', 'Cases to Code', 'Charge Entry'],
+    anes: ['Create Case', 'Verify', 'Document', 'Code/Charge'],
+  };
   function applyOrgTrackers(anes) {
     isAnesOrg = !!anes;
     if (autoActionSelect) {
       autoActionSelect.innerHTML = isAnesOrg ? ANES_TRACKER_OPTIONS : CLINICAL_TRACKER_OPTIONS;
       autoActionSelect.selectedIndex = 0;
     }
+    try {
+      const names = FLOW_STEP_LABELS[isAnesOrg ? 'anes' : 'clinical'];
+      document.querySelectorAll('#flowSteps .flow-step').forEach((el) => {
+        const lbl = el.querySelector('.label');
+        const i = Number(el.getAttribute('data-step'));
+        if (lbl && names[i]) lbl.textContent = names[i];
+      });
+      if (flowDepth) flowDepth.dispatchEvent(new Event('input'));
+    } catch (e) {}
     try { updateAutoActionHint(); } catch (e) {}
     try { updateFlowTrackerHint(); } catch (e) {}
   }
-  // Auto mode: describe what each target tracker does
+  // Auto mode: describe what each target tracker does (Anes Billing hints are used for Anes Billing orgs)
+  const ANES_AUTO_TRACKER_HINTS = {
+    financialClearance: 'Anes Billing: creates patient + case (with insurance). Case stays Scheduled until verified.',
+    clinicalDocumentation: 'Anes Billing: creates the case and marks Verification Complete; it waits in Clinical Documentation.',
+    anesCodingChargeEntry: 'Anes Billing: verifies and documents the case (Performed, anesthesia times, Anesthesiologist/CRNA, Documentation Complete).',
+    insuranceBilling: 'Anes Billing full flow with insurance: verify → document → code/charge (formula amount, Ready for Bill).',
+    patientStatements: 'Anes Billing full flow without insurance (self-pay): verify → document → code/charge (Ready for Bill).',
+    balanceReconciliation: 'Anes Billing full flow with insurance through charge entry; charges appear in Balance/Reconciliation.',
+  };
   const AUTO_TRACKER_HINTS = {
-    anesCodingChargeEntry: 'Anes Billing: creates the case, marks Verification Complete and documents it as Performed (anesthesia/operative times).',
     financialClearance: 'Creates patient + case (with insurance). Case stays Scheduled.',
     casesToCodeTracker: 'Creates the case and discharges it (status Performed).',
     chargeEntryTracker: 'Creates, discharges and codes the case (status Ready to Charge).',
@@ -303,7 +328,7 @@
   };
   function updateAutoActionHint(){
     const el = document.getElementById('autoActionHint');
-    if (el && autoActionSelect) el.textContent = AUTO_TRACKER_HINTS[autoActionSelect.value] || '';
+    if (el && autoActionSelect) el.textContent = (isAnesOrg ? ANES_AUTO_TRACKER_HINTS : AUTO_TRACKER_HINTS)[autoActionSelect.value] || '';
   }
   if (autoActionSelect) { autoActionSelect.addEventListener('change', updateAutoActionHint); updateAutoActionHint(); }
   // Auto mode uses an action select instead of a flow depth slider
@@ -973,61 +998,9 @@
   if (logFilter) logFilter.addEventListener('input', renderTable);
   if (logClearBtn) logClearBtn.addEventListener('click', () => { logBuffer.splice(0, logBuffer.length); renderTable(); });
 
-  loginBtn.addEventListener('click', async () => {
-    // Clear previous logs on each login attempt
-    logBuffer.splice(0, logBuffer.length);
-    renderTable();
-    const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: username.value, password: password.value, facilityId: Number(facilityId.value), apiUrl: apiUrl.value, orgType: ($('orgType') || {}).value || '' }) });
-    const j = await res.json();
-    if (j && j.ok && j.token) {
-      token = j.token;
-      isAuthenticated = true;
-      try { applyOrgTrackers(!!j.isAnesthesiaBilling); } catch (e) {}
-      if (logoutBtn) { logoutBtn.classList.remove('is-hidden'); }
-      // Logged in — keep UI clean, skip noisy logs
-      setVisibility(authView, false, 'block');
-      setVisibility(appShell, true, 'flex');
-      setActiveView('caseCreation');
-      setVisibility(seedCard, true, 'block');
-      setVisibility(supportCard, true, 'block');
-      // populate selects from returned support data if present
-      try {
-        if (j.rooms && Array.isArray(j.rooms) && roomSelect) {
-          _cachedRooms = j.rooms.slice();
-          roomSelect._originalOptions = j.rooms.slice();
-          roomSelect.innerHTML = j.rooms.map(r => {
-            const value = r.roomId ?? r.RoomId ?? r.roomID ?? r.id ?? '';
-            const label = r.name ?? r.roomName ?? r.RoomName ?? r.displayName ?? JSON.stringify(r);
-            return `<option value="${value}">${label}</option>`;
-          }).join('');
-          // select first available
-          if (roomSelect.options && roomSelect.options.length) roomSelect.selectedIndex = 0;
-            try { if (roomSelect && roomSelect._custom && typeof roomSelect._custom.refresh === 'function') roomSelect._custom.refresh(); } catch (e) {}
-        }
-        if (j.appointmentTypes && Array.isArray(j.appointmentTypes) && apptTypeSelect) {
-          _cachedAppts = j.appointmentTypes.slice();
-          apptTypeSelect._originalOptions = j.appointmentTypes.slice();
-          apptTypeSelect.innerHTML = j.appointmentTypes.map(a => {
-            const value = a.appointmentTypeId ?? a.AppointmentTypeId ?? a.appointmentTypeID ?? a.id ?? '';
-            const label = a.appointment_Type_Desc ?? a.appTypeDesc ?? a.description ?? a.name ?? JSON.stringify(a);
-            return `<option value="${value}">${label}</option>`;
-          }).join('');
-          if (apptTypeSelect.options && apptTypeSelect.options.length) apptTypeSelect.selectedIndex = 0;
-            try { if (apptTypeSelect && apptTypeSelect._custom && typeof apptTypeSelect._custom.refresh === 'function') apptTypeSelect._custom.refresh(); } catch (e) {}
-        }
-        if (j.physicians && Array.isArray(j.physicians) && physicianSelect) {
-          _cachedPhysicians = j.physicians.slice();
-          physicianSelect._originalOptions = j.physicians.slice();
-          physicianSelect.innerHTML = j.physicians.map(p => {
-            const value = p.personId ?? p.PersonId ?? p.id ?? '';
-            const computedName = `${p.firstName || ''} ${p.lastName || ''}`.trim();
-            const label = (p.fullName ?? p.FullName ?? p.name ?? computedName) || JSON.stringify(p);
-            return `<option value="${value}">${label}</option>`;
-          }).join('');
-          if (physicianSelect.options && physicianSelect.options.length) physicianSelect.selectedIndex = 0;
-            try { if (physicianSelect && physicianSelect._custom && typeof physicianSelect._custom.refresh === 'function') physicianSelect._custom.refresh(); } catch (e) {}
-        }
-      } catch (e) { log('populate selects error'); }
+  // Load rooms, appointment types, physicians, CPTs, periods/batches, insurances, GL accounts and
+  // case flag colors for the current login location (called after login and after changing location)
+  async function loadSupportData() {
       // Immediately fetch support data after login and populate dropdowns
       try {
         const body = { apiUrl: apiUrl.value, facilityId: Number(facilityId.value) };
@@ -1164,6 +1137,123 @@
           } catch (e) { /* ignore render support logs error */ }
         }
       } catch (e) { /* ignore support data fetch errors in UI log */ }
+  }
+
+  // Header: current login location + "Change Login Location" dropdown
+  const orgSwitcher = $('orgSwitcher');
+  const orgSelect = $('orgSelect');
+  let currentOrgId = null;
+  let knownOrgs = [];
+  function renderOrgHeader(orgId, orgName, isAnes, organizations) {
+    currentOrgId = Number(orgId) || null;
+    if (Array.isArray(organizations) && organizations.length) knownOrgs = organizations;
+    organizations = knownOrgs;
+    if (!orgSwitcher) return;
+    setVisibility(orgSwitcher, true, 'flex');
+    if (!orgSelect) return;
+    // The dropdown itself shows the logged-in organization; the list is grouped by org type
+    const list = Array.isArray(organizations) ? organizations.slice() : [];
+    if (currentOrgId && !list.some(o => o.id === currentOrgId)) {
+      list.push({ id: currentOrgId, name: orgName || `Org ${currentOrgId}`, entityTypeLabel: isAnes ? 'Anesthesia Billing' : 'Clinical' });
+    }
+    const groups = {};
+    list.forEach(o => { const g = o.entityTypeLabel || 'Other'; (groups[g] = groups[g] || []).push(o); });
+    const order = Object.keys(groups).sort((a, b) => (a === 'Anesthesia Billing' ? -1 : b === 'Anesthesia Billing' ? 1 : a.localeCompare(b)));
+    orgSelect.innerHTML = order.map(g => `<optgroup label="${escapeHtml(g)}">` + groups[g].map(o =>
+      `<option value="${o.id}">${escapeHtml(o.name)}</option>`
+    ).join('') + '</optgroup>').join('');
+    orgSelect.value = currentOrgId ? String(currentOrgId) : '';
+    // only the logged-in org carries its type, e.g. "Anes_Bill011 (Anesthesia Billing)"
+    const current = orgSelect.selectedOptions && orgSelect.selectedOptions[0];
+    if (current) {
+      const org = list.find(o => o.id === currentOrgId);
+      current.textContent = `${org ? org.name : (orgName || `Org ${orgId}`)} (${isAnes ? 'Anesthesia Billing' : 'Clinical'})`;
+    }
+    const typeLabel = isAnes ? 'Anesthesia Billing' : 'Clinical';
+    orgSelect.title = `${orgName || `Org ${orgId}`} — ${typeLabel} (${orgId}). Choose another organization to change the login location.`;
+  }
+  if (orgSelect) {
+    orgSelect.addEventListener('change', async () => {
+      const newId = Number(orgSelect.value);
+      if (!newId || newId === currentOrgId) { orgSelect.value = currentOrgId ? String(currentOrgId) : ''; return; }
+      const label = orgSelect.selectedOptions && orgSelect.selectedOptions[0] ? orgSelect.selectedOptions[0].textContent : String(newId);
+      orgSelect.disabled = true;
+      try {
+        const res = await fetch('/change-org', { method: 'POST', headers: { 'Content-Type': 'application/json', 'token': token || '' }, body: JSON.stringify({ orgId: newId, apiUrl: apiUrl.value }) });
+        const j = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+        if (!j.ok) { showToast('error', j.error || 'Could not change login location'); return; }
+        if (facilityId) facilityId.value = String(j.orgId);
+        renderOrgHeader(j.orgId, j.orgName || label, !!j.isAnesthesiaBilling);
+        try { applyOrgTrackers(!!j.isAnesthesiaBilling); } catch (e) {}
+        await loadSupportData();
+        showToast('success', `Login location changed to ${j.orgName || label}${j.isAnesthesiaBilling ? ' (Anesthesia Billing)' : ''}.`);
+      } catch (e) {
+        showToast('error', 'Could not change login location: ' + (e && e.message ? e.message : String(e)));
+      } finally {
+        orgSelect.disabled = false;
+        // show the org the session is bound to (the new one on success, the previous one on failure)
+        orgSelect.value = currentOrgId ? String(currentOrgId) : '';
+      }
+    });
+  }
+
+  loginBtn.addEventListener('click', async () => {
+    // Clear previous logs on each login attempt
+    logBuffer.splice(0, logBuffer.length);
+    renderTable();
+    const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: username.value, password: password.value, facilityId: Number(facilityId.value), apiUrl: apiUrl.value, orgType: ($('orgType') || {}).value || '' }) });
+    const j = await res.json();
+    if (j && j.ok && j.token) {
+      token = j.token;
+      isAuthenticated = true;
+      try { applyOrgTrackers(!!j.isAnesthesiaBilling); } catch (e) {}
+      try { renderOrgHeader(j.orgId || Number(facilityId.value), j.orgName, !!j.isAnesthesiaBilling, j.organizations || []); } catch (e) {}
+      if (logoutBtn) { logoutBtn.classList.remove('is-hidden'); }
+      // Logged in — keep UI clean, skip noisy logs
+      setVisibility(authView, false, 'block');
+      setVisibility(appShell, true, 'flex');
+      setActiveView('caseCreation');
+      setVisibility(seedCard, true, 'block');
+      setVisibility(supportCard, true, 'block');
+      // populate selects from returned support data if present
+      try {
+        if (j.rooms && Array.isArray(j.rooms) && roomSelect) {
+          _cachedRooms = j.rooms.slice();
+          roomSelect._originalOptions = j.rooms.slice();
+          roomSelect.innerHTML = j.rooms.map(r => {
+            const value = r.roomId ?? r.RoomId ?? r.roomID ?? r.id ?? '';
+            const label = r.name ?? r.roomName ?? r.RoomName ?? r.displayName ?? JSON.stringify(r);
+            return `<option value="${value}">${label}</option>`;
+          }).join('');
+          // select first available
+          if (roomSelect.options && roomSelect.options.length) roomSelect.selectedIndex = 0;
+            try { if (roomSelect && roomSelect._custom && typeof roomSelect._custom.refresh === 'function') roomSelect._custom.refresh(); } catch (e) {}
+        }
+        if (j.appointmentTypes && Array.isArray(j.appointmentTypes) && apptTypeSelect) {
+          _cachedAppts = j.appointmentTypes.slice();
+          apptTypeSelect._originalOptions = j.appointmentTypes.slice();
+          apptTypeSelect.innerHTML = j.appointmentTypes.map(a => {
+            const value = a.appointmentTypeId ?? a.AppointmentTypeId ?? a.appointmentTypeID ?? a.id ?? '';
+            const label = a.appointment_Type_Desc ?? a.appTypeDesc ?? a.description ?? a.name ?? JSON.stringify(a);
+            return `<option value="${value}">${label}</option>`;
+          }).join('');
+          if (apptTypeSelect.options && apptTypeSelect.options.length) apptTypeSelect.selectedIndex = 0;
+            try { if (apptTypeSelect && apptTypeSelect._custom && typeof apptTypeSelect._custom.refresh === 'function') apptTypeSelect._custom.refresh(); } catch (e) {}
+        }
+        if (j.physicians && Array.isArray(j.physicians) && physicianSelect) {
+          _cachedPhysicians = j.physicians.slice();
+          physicianSelect._originalOptions = j.physicians.slice();
+          physicianSelect.innerHTML = j.physicians.map(p => {
+            const value = p.personId ?? p.PersonId ?? p.id ?? '';
+            const computedName = `${p.firstName || ''} ${p.lastName || ''}`.trim();
+            const label = (p.fullName ?? p.FullName ?? p.name ?? computedName) || JSON.stringify(p);
+            return `<option value="${value}">${label}</option>`;
+          }).join('');
+          if (physicianSelect.options && physicianSelect.options.length) physicianSelect.selectedIndex = 0;
+            try { if (physicianSelect && physicianSelect._custom && typeof physicianSelect._custom.refresh === 'function') physicianSelect._custom.refresh(); } catch (e) {}
+        }
+      } catch (e) { log('populate selects error'); }
+      await loadSupportData();
       try {
         if (j && Array.isArray(j.logs)) {
           log('--- Login API Logs ---');
@@ -1181,8 +1271,9 @@
         }
       } catch (e) { /* ignore render login logs error */ }
     } else {
-      // Login failed; keep logs minimal
+      // Login failed; tell the user why
       isAuthenticated = false;
+      showToast('error', 'Login failed: ' + ((j && j.error) || 'check the API URL, facility id and credentials'));
       setVisibility(authView, true, 'block');
       setVisibility(appShell, false, 'flex');
       setVisibility(seedCard, false, 'block');
