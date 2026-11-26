@@ -103,6 +103,8 @@ const TRACKER_TARGETS: Record<string, TrackerTarget> = {
 	chargeEntryTracker: { label: 'Charge Entry Tracker', flowDepth: 2, insurance: 'create' },
 	insuranceBilling: { label: 'Insurance Billing Tracker', flowDepth: 3, insurance: 'create' },
 	balanceReconciliation: { label: 'Balance/Reconciliation Tracker', flowDepth: 3, insurance: 'create' },
+	// RCM lists every transaction with a balance (api/RCMTracker/RCMTrackerDetails), so insured charged cases land here
+	revenueCycleManagement: { label: 'Revenue Cycle Management Tracker', flowDepth: 3, insurance: 'create' },
 	patientStatements: { label: 'Patient Statements Tracker', flowDepth: 3, insurance: 'none' },
 	// legacy action names (older UI builds / scripts)
 	createBasicPatients: { label: 'Financial Clearance Tracker', flowDepth: 0, insurance: 'create' },
@@ -124,6 +126,7 @@ const ANES_TRACKER_TARGETS: Record<string, TrackerTarget> = {
 	anesCodingChargeEntry: { label: 'Coding/Charge Entry Tracker', flowDepth: 2, insurance: 'create' },
 	insuranceBilling: { label: 'Insurance Billing Tracker', flowDepth: 3, insurance: 'create' },
 	balanceReconciliation: { label: 'Balance/Reconciliation Tracker', flowDepth: 3, insurance: 'create' },
+	revenueCycleManagement: { label: 'Revenue Cycle Management Tracker', flowDepth: 3, insurance: 'create' },
 	patientStatements: { label: 'Patient Statements Tracker', flowDepth: 3, insurance: 'none' },
 	// clinical / legacy action names mapped to the matching Anes tracker
 	createBasicPatients: { label: 'Financial Clearance Tracker', flowDepth: 0, insurance: 'create' },

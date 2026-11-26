@@ -284,6 +284,7 @@
     '<option value="insuranceBilling">Insurance Billing Tracker</option>',
     '<option value="patientStatements">Patient Statements Tracker</option>',
     '<option value="balanceReconciliation">Balance/Reconciliation Tracker</option>',
+    '<option value="revenueCycleManagement">Revenue Cycle Management Tracker</option>',
     '<option value="remittancePosting" disabled>Remittance Posting Tracker (not supported yet)</option>',
   ].join('');
   // Manual workflow step names per org type
@@ -317,6 +318,7 @@
     insuranceBilling: 'Anes Billing full flow with insurance: verify → document → code/charge (formula amount, Ready for Bill).',
     patientStatements: 'Anes Billing full flow without insurance (self-pay): verify → document → code/charge (Ready for Bill).',
     balanceReconciliation: 'Anes Billing full flow with insurance through charge entry; charges appear in Balance/Reconciliation.',
+    revenueCycleManagement: 'Anes Billing full flow with insurance through charge entry; balances appear in Revenue Cycle Management.',
   };
   const AUTO_TRACKER_HINTS = {
     financialClearance: 'Creates patient + case (with insurance). Case stays Scheduled.',
@@ -325,6 +327,7 @@
     insuranceBilling: 'Full flow with insurance: create → discharge → code → charge entry (Ready for Bill).',
     patientStatements: 'Full flow without insurance (self-pay): create → discharge → code → charge entry.',
     balanceReconciliation: 'Full flow with insurance through charge entry; charges appear in Balance/Reconciliation.',
+    revenueCycleManagement: 'Full flow with insurance through charge entry; balances appear in Revenue Cycle Management.',
   };
   function updateAutoActionHint(){
     const el = document.getElementById('autoActionHint');
