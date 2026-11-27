@@ -50,6 +50,7 @@
   const flowDepthLabel = $('flowDepthLabel');
   const flowSteps = $('flowSteps');
   const autoActionSelect = $('autoActionSelect');
+  const manualActionSelect = $('manualActionSelect');
   const autoRunBtn = $('autoRunBtn');
   const contractsAutoCount = $('contractsAutoCount');
   const contractsManualCount = $('contractsManualCount');
@@ -244,32 +245,37 @@
     }
     update();
   }
-  // Which tracker the cases land in for the selected manual workflow depth
+  // Manual mode: the Target Tracker dropdown decides how far the flow runs (same depths as Auto mode)
+  const TRACKER_DEPTH = {
+    financialClearance: 0, casesToCodeTracker: 1, clinicalDocumentation: 1, chargeEntryTracker: 2, anesCodingChargeEntry: 2,
+    insuranceBilling: 3, balanceReconciliation: 3, revenueCycleManagement: 3, patientStatements: 3,
+  };
+  const INSURED_TRACKERS = ['insuranceBilling', 'balanceReconciliation', 'revenueCycleManagement'];
   function updateFlowTrackerHint(){
     const el = document.getElementById('flowTrackerHint');
-    if (!el || !flowDepth) return;
-    const v = Number(flowDepth.value);
-    let tracker;
-    if (isAnesOrg) {
-      if (v === 0) tracker = 'Financial Clearance Tracker';
-      else if (v === 1) tracker = 'Clinical Documentation Tracker';
-      else if (v === 2) tracker = 'Coding/Charge Entry Tracker';
-      else {
-        const ins = document.querySelector('input[name="insuranceType"]:checked');
-        tracker = ins && ins.value === 'create' ? 'Insurance Billing + Balance/Reconciliation Trackers' : 'Patient Statements Tracker (self-pay — select Insurance "Create" for Insurance Billing)';
-      }
-      el.textContent = `Cases will land in: ${tracker}`;
-      return;
-    }
-    if (v === 0) tracker = 'Financial Clearance Tracker';
-    else if (v === 1) tracker = 'Cases to Code Tracker';
-    else if (v === 2) tracker = 'Charge Entry Tracker';
-    else {
-      const ins = document.querySelector('input[name="insuranceType"]:checked');
-      tracker = ins && ins.value === 'create' ? 'Insurance Billing + Balance/Reconciliation Trackers' : 'Patient Statements Tracker (self-pay — select Insurance "Create" for Insurance Billing)';
-    }
-    el.textContent = `Cases will land in: ${tracker}`;
+    if (!el || !manualActionSelect) return;
+    const key = manualActionSelect.value;
+    if (flowDepth && key in TRACKER_DEPTH) flowDepth.value = String(TRACKER_DEPTH[key]);
+    const opt = manualActionSelect.selectedOptions && manualActionSelect.selectedOptions[0];
+    let text = `Cases will land in: ${opt ? opt.textContent : ''}`;
+    const ins = document.querySelector('input[name="insuranceType"]:checked');
+    const insured = ins && (ins.value === 'create' || ins.value === 'select');
+    if (INSURED_TRACKERS.includes(key) && !insured) text += ' — choose Insurance "Create" or "Select", otherwise the cases are self-pay and go to Patient Statements.';
+    else if (INSURED_TRACKERS.includes(key) && ins && ins.value === 'create') text += ' (Insurance set to Create; a suffix is required).';
+    if (key === 'patientStatements' && insured) text += ' — set Insurance to "None" for self-pay cases.';
+    el.textContent = text;
   }
+  // Picking an insurance tracker (Insurance Billing / Balance-Reconciliation / RCM) needs insured cases: switch Insurance to Create.
+  // Picking Patient Statements needs self-pay cases: switch Insurance to None.
+  if (manualActionSelect) manualActionSelect.addEventListener('change', () => {
+    try {
+      const key = manualActionSelect.value;
+      const cur = document.querySelector('input[name="insuranceType"]:checked');
+      const want = INSURED_TRACKERS.includes(key) ? (cur && cur.value === 'none' ? 'create' : null) : (key === 'patientStatements' && cur && cur.value !== 'none' ? 'none' : null);
+      if (want) { const r = document.querySelector('input[name="insuranceType"][value="' + want + '"]'); if (r) r.click(); }
+    } catch (e) {}
+    updateFlowTrackerHint();
+  });
   initFlowDepthControls(flowDepth, flowDepthLabel, flowSteps);
   try {
     document.querySelectorAll('input[name="insuranceType"]').forEach(r => r.addEventListener('change', updateFlowTrackerHint));
@@ -277,6 +283,7 @@
   } catch (e) {}
   // Target tracker lists differ by org type (clinical facility vs Anesthesia Billing desktop)
   const CLINICAL_TRACKER_OPTIONS = autoActionSelect ? autoActionSelect.innerHTML : '';
+  if (manualActionSelect) { manualActionSelect.innerHTML = CLINICAL_TRACKER_OPTIONS; try { updateFlowTrackerHint(); } catch (e) {} }
   const ANES_TRACKER_OPTIONS = [
     '<option value="financialClearance">Financial Clearance Tracker</option>',
     '<option value="clinicalDocumentation">Clinical Documentation Tracker</option>',
@@ -297,6 +304,10 @@
     if (autoActionSelect) {
       autoActionSelect.innerHTML = isAnesOrg ? ANES_TRACKER_OPTIONS : CLINICAL_TRACKER_OPTIONS;
       autoActionSelect.selectedIndex = 0;
+    }
+    if (manualActionSelect) {
+      manualActionSelect.innerHTML = isAnesOrg ? ANES_TRACKER_OPTIONS : CLINICAL_TRACKER_OPTIONS;
+      manualActionSelect.selectedIndex = 0;
     }
     try {
       const names = FLOW_STEP_LABELS[isAnesOrg ? 'anes' : 'clinical'];
@@ -347,7 +358,7 @@
           <div class="rp-title">Run Progress</div>
           <div class="muted rp-sub" data-rp="target"></div>
         </div>
-        <div class="rp-label" data-rp="label">Idle</div>
+        <div class="rp-head-right"><div class="rp-label" data-rp="label">Idle</div>${o.onStop ? '<button type="button" class="rp-stop is-hidden" data-rp="stop">Stop run</button>' : ''}</div>
       </div>
       <div class="rp-bar"><div class="rp-fill rp-pass" data-rp="barPass"></div><div class="rp-fill rp-fail" data-rp="barFail"></div><div class="rp-fill rp-run" data-rp="barRun"></div></div>
       <div class="rp-stats">
@@ -359,7 +370,7 @@
       <div class="rp-stages" data-rp="stages"></div>
       <div class="rp-warnings is-hidden" data-rp="warnings"></div>
       <div class="is-hidden" data-rp="failWrap">
-        <div class="rp-fail-title">${escapeHtml(o.failTitle)}</div>
+        <div class="rp-fail-head"><div class="rp-fail-title">${escapeHtml(o.failTitle)}</div>${o.onRetry ? '<button type="button" class="rp-retry" data-rp="retry">Retry failed cases</button>' : ''}</div>
         <div class="rp-fail-scroll">
           <table class="rp-fail-table">
             <thead><tr><th>#</th><th>${escapeHtml(o.nameHeader)}</th>${o.showCase ? '<th>Case</th>' : ''}<th>Failed at</th><th>Error</th></tr></thead>
@@ -368,7 +379,9 @@
         </div>
       </div>`;
     const el = (k) => wrap.querySelector(`[data-rp="${k}"]`);
-    const E = { target: el('target'), label: el('label'), barPass: el('barPass'), barFail: el('barFail'), barRun: el('barRun'), completed: el('completed'), passed: el('passed'), failed: el('failed'), inProgress: el('inProgress'), stages: el('stages'), warnings: el('warnings'), failWrap: el('failWrap'), failBody: el('failBody') };
+    const E = { target: el('target'), label: el('label'), barPass: el('barPass'), barFail: el('barFail'), barRun: el('barRun'), completed: el('completed'), passed: el('passed'), failed: el('failed'), inProgress: el('inProgress'), stages: el('stages'), warnings: el('warnings'), failWrap: el('failWrap'), failBody: el('failBody'), retry: el('retry'), stop: el('stop') };
+    if (E.stop && o.onStop) E.stop.addEventListener('click', () => o.onStop(E.stop));
+    if (E.retry && o.onRetry) E.retry.addEventListener('click', () => o.onRetry(E.retry));
     return {
       setTarget(label){ E.target.textContent = label ? `Target: ${label}` : ''; },
       reset(totalCount, label){
@@ -376,6 +389,7 @@
         this.setTarget(label);
         this.update({ total: totalCount || 0, completed: 0, passed: 0, failed: 0, inProgress: 0, stageCounts: {}, failures: [], warnings: [] });
         E.label.textContent = 'Starting…';
+        if (E.stop) { E.stop.disabled = false; E.stop.textContent = 'Stop run'; E.stop.classList.remove('is-hidden'); }
       },
       update(st){
         const total = Math.max(1, Number(st.total) || 0);
@@ -412,7 +426,9 @@
         this.update(st);
         E.stages.textContent = '';
         E.barRun.style.width = '0%';
-        if (errorText) E.label.textContent = `Run failed · ${st.passed || 0} passed · ${st.failed || 0} failed`;
+        if (E.stop) E.stop.classList.add('is-hidden');
+        if (st && st.status === 'stopped') E.label.textContent = `Stopped · ${st.passed || 0} passed · ${st.failed || 0} failed · ${st.stopped || 0} not run`;
+        else if (errorText) E.label.textContent = `Run failed · ${st.passed || 0} passed · ${st.failed || 0} failed`;
         else if (!st.failed) E.label.textContent = `Completed · all ${st.passed || 0} passed`;
         else E.label.textContent = `Completed · ${st.passed || 0} passed · ${st.failed || 0} failed`;
       }
@@ -433,7 +449,7 @@
     return String(str == null ? '' : str).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   }
 
-  const runProgress = createRunProgressCard(document.getElementById('runProgressWrap'), { itemNoun: 'cases' });
+  const runProgress = createRunProgressCard(document.getElementById('runProgressWrap'), { itemNoun: 'cases', onRetry: (btn) => retryFailedCases(btn), onStop: (btn) => stopRun(btn) });
   const contractsProgress = createRunProgressCard(document.getElementById('contractsProgress'), { itemNoun: 'contracts', failTitle: 'Failed contracts', nameHeader: 'Contract', showCase: false });
   const transactionsProgress = createRunProgressCard(document.getElementById('transactionsProgress'), { itemNoun: 'transaction codes', failTitle: 'Failed transaction codes', nameHeader: 'Transaction code', showCase: false });
   const caseFlagsProgress = createRunProgressCard(document.getElementById('caseFlagsProgress'), { itemNoun: 'case flags', failTitle: 'Failed case flags', nameHeader: 'Case flag', showCase: false });
@@ -514,6 +530,12 @@
   }
 
   // Poll GET /seed/status until the run finishes, streaming logs and case counts into the UI
+  // 198940 ms -> "00:03:18"
+  function formatElapsed(ms) {
+    const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+  }
   async function pollRunStatus(runId, totalCount, card) {
     const progressCard = card || runProgress;
     let logsFrom = 0;
@@ -532,7 +554,7 @@
         if (st.ok === false && st.error && !st.runId) throw new Error(st.error);
         pushApiLogs(st.logs);
         if (typeof st.logsTotal === 'number') logsFrom = st.logsTotal;
-        if (elapsedEl && typeof st.elapsedMs === 'number') elapsedEl.textContent = `Total: ${(st.elapsedMs / 1000).toFixed(2)}s`;
+        if (elapsedEl && typeof st.elapsedMs === 'number') elapsedEl.textContent = `Total: ${formatElapsed(st.elapsedMs)}`;
         if (st.finished) return st;
         progressCard.update(Object.assign({ total: totalCount }, st));
       }
@@ -541,12 +563,14 @@
   }
 
   // Shows a rotating spinner on the Run buttons (and disables them) while a seed run is in flight
-  async function executeSeedRun({ payload, totalCount }) {
+  let lastSeedPayload = null;
+  async function executeSeedRun({ payload, totalCount, isRetry }) {
+    if (!isRetry) lastSeedPayload = JSON.parse(JSON.stringify(payload));
     const buttons = [runBtn, autoRunBtn].filter(Boolean);
     buttons.forEach((b) => { b.classList.add('is-loading'); b.disabled = true; });
     const targetTotal = Number(totalCount) || Number(payload?.opts?.count) || 1;
     try { if (logoEl) logoEl.classList.add('running'); } catch (e) {}
-    try { if (elapsedEl) elapsedEl.textContent = 'Total: 0.00s'; } catch (e) {}
+    try { if (elapsedEl) elapsedEl.textContent = 'Total: ' + formatElapsed(0); } catch (e) {}
     runProgress.reset(targetTotal, '');
     try {
       log('Sending seed request: ' + JSON.stringify(Object.assign({}, payload, { opts: Object.assign({}, payload.opts, { password: payload.opts && payload.opts.password ? '***' : undefined }) })));
@@ -590,6 +614,52 @@
     }
   }
 
+  // Stop button: no new cases start, in-flight cases end at their next API call
+  async function stopRun(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Stopping…'; }
+    try {
+      const res = await fetch('/seed/stop', { method: 'POST', headers: { 'Content-Type': 'application/json', 'token': token || '' }, body: '{}' });
+      const j = await res.json().catch(() => ({}));
+      if (!j || j.ok === false) throw new Error((j && j.error) || 'Stop failed');
+    } catch (e) {
+      showToast('error', 'Could not stop the run: ' + (e && e.message ? e.message : String(e)));
+      if (btn) { btn.disabled = false; btn.textContent = 'Stop run'; }
+    }
+  }
+
+  // Retry: creates as many NEW cases as failed, in rounds, until they all pass (max 4 rounds).
+  // Retries run at low concurrency because the SIS environment drops connections under heavy parallel load.
+  let retrying = false;
+  async function retryFailedCases(btn) {
+    if (retrying || !lastSeedPayload) return;
+    const shown = document.querySelectorAll('#runProgressWrap [data-rp="failBody"] tr').length;
+    let remaining = shown;
+    if (!remaining) return;
+    const originalTotal = remaining;
+    retrying = true;
+    if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+    const roundConcurrency = [2, 2, 1, 1];
+    let recovered = 0;
+    try {
+      for (let round = 1; round <= roundConcurrency.length && remaining > 0; round += 1) {
+        const payload = JSON.parse(JSON.stringify(lastSeedPayload));
+        payload.opts.count = remaining;
+        payload.opts.concurrency = Math.min(roundConcurrency[round - 1], remaining);
+        if (payload.opts.suffix) payload.opts.suffix = String(payload.opts.suffix) + 'r' + round + Date.now().toString(36).slice(-3);
+        showToast('success', `Retry round ${round}: creating ${remaining} case${remaining === 1 ? '' : 's'}…`, 4000);
+        const st = await executeSeedRun({ payload, totalCount: remaining, isRetry: true });
+        if (!st || st.status === 'stopped' || st.error || (st.final && st.final.error) || typeof st.passed !== 'number') break;
+        recovered += st.passed;
+        remaining = Number(st.failed) || 0;
+      }
+      if (remaining === 0) showToast('success', `Retry complete: all ${originalTotal} failed case${originalTotal === 1 ? ' was' : 's were'} created successfully.`);
+      else showToast('error', `Retry finished: ${recovered} of ${originalTotal} recovered, ${remaining} still failing. Click "Retry failed cases" again or lower Concurrency.`);
+    } finally {
+      retrying = false;
+      if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+    }
+  }
+
   // Toast notifications -------------------------------------------------
   function showToast(type, message, ms) {
     try {
@@ -622,6 +692,10 @@
     const errText = st.error || (st.final && st.final.error);
     const firstFailure = Array.isArray(st.failures) && st.failures.length ? st.failures[0] : null;
     const where = st.targetTracker ? ` (${st.targetTracker})` : '';
+    if (st.status === 'stopped') {
+      showToast('success', `Run stopped: ${passed} passed, ${failed} failed, ${Number(st.stopped) || 0} not run.`);
+      return;
+    }
     if (errText) {
       showToast('error', `Run failed: ${errText}${passed ? ` — ${passed} case${passed === 1 ? '' : 's'} passed before the error.` : ''}`);
     } else if (failed === 0) {
@@ -1200,12 +1274,17 @@
     });
   }
 
-  loginBtn.addEventListener('click', async () => {
+  async function doLogin() {
     // Clear previous logs on each login attempt
     logBuffer.splice(0, logBuffer.length);
     renderTable();
-    const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: username.value, password: password.value, facilityId: Number(facilityId.value), apiUrl: apiUrl.value, orgType: ($('orgType') || {}).value || '' }) });
-    const j = await res.json();
+    let j;
+    try {
+      const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: username.value, password: password.value, facilityId: Number(facilityId.value), apiUrl: apiUrl.value, orgType: ($('orgType') || {}).value || '' }) });
+      j = await res.json();
+    } catch (e) {
+      j = { ok: false, error: 'could not reach the seeder server (' + (e && e.message ? e.message : String(e)) + ')' };
+    }
     if (j && j.ok && j.token) {
       token = j.token;
       isAuthenticated = true;
@@ -1282,6 +1361,15 @@
       setVisibility(seedCard, false, 'block');
       setVisibility(supportCard, false, 'block');
     }
+  }
+  // Spinner on the Login button from click until the login (and org/support data load) finishes
+  loginBtn.addEventListener('click', async () => {
+    if (loginBtn.disabled) return;
+    loginBtn.classList.add('is-loading');
+    loginBtn.disabled = true;
+    try { await doLogin(); }
+    catch (e) { showToast('error', 'Login failed: ' + (e && e.message ? e.message : String(e))); }
+    finally { loginBtn.classList.remove('is-loading'); loginBtn.disabled = false; }
   });
 
   if (logoutBtn) {
@@ -1559,7 +1647,7 @@
 
     const payload = {
       opts: {
-        action: 'createBasicPatients',
+        action: manualActionSelect && manualActionSelect.value ? manualActionSelect.value : 'createBasicPatients',
         mode: 'manual',
         suffix: suffix.value,
         count: Number(count.value),

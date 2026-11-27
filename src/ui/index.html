@@ -100,6 +100,12 @@
       .rp-stages{font-size:12px;color:#475569;margin-top:10px;min-height:16px}
       .rp-warnings{margin-top:10px;padding:8px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px}
       .rp-warnings div+div{margin-top:4px}
+      .rp-fail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 6px}
+      .rp-fail-head .rp-fail-title{margin:0}
+      .rp-head-right{display:flex;align-items:center;gap:12px}
+      button.rp-stop{background:#dc2626;padding:6px 12px;font-size:13px}
+      button.rp-stop:disabled{opacity:.6;cursor:progress}
+      button.rp-retry{padding:6px 12px;font-size:13px}
       .rp-fail-title{font-weight:600;font-size:13px;margin:14px 0 6px;color:#b91c1c}
       .rp-fail-scroll{max-height:260px;overflow:auto;border:1px solid #fecaca;border-radius:8px}
       .rp-fail-table{width:100%;border-collapse:collapse;font-size:12px}
@@ -366,15 +372,9 @@
                 </div>
                 <div style="flex:1;min-width:320px">
                   <div class="field">
-                    <label>Workflow</label>
-                    <input id="flowDepth" type="range" min="0" max="3" step="1" value="3" style="width:100%;margin-top:4px" data-depth="3" />
-                    <div class="flow-steps" id="flowSteps">
-                      <div class="flow-step" data-step="0"><button type="button" class="dot"></button><span class="label">Create Case</span></div>
-                      <div class="flow-step" data-step="1"><button type="button" class="dot"></button><span class="label">Discharge</span></div>
-                      <div class="flow-step" data-step="2"><button type="button" class="dot"></button><span class="label">Cases to Code</span></div>
-                      <div class="flow-step" data-step="3"><button type="button" class="dot"></button><span class="label">Charge Entry</span></div>
-                    </div>
-                    <div id="flowDepthLabel" class="flow-label" data-depth="3" style="margin-top:12px">Full: Charge Entry</div>
+                    <label>Target Tracker</label>
+                    <select id="manualActionSelect"></select>
+                    <input id="flowDepth" type="hidden" value="3" data-depth="3" />
                     <div id="flowTrackerHint" class="hint"></div>
                   </div>
                 </div>
@@ -429,7 +429,7 @@
           <div style="max-width:100%;margin:0 auto 36px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
               <div style="color:#94a3b8;font-size:13px;font-weight:600">Output Log</div>
-              <div id="elapsedDisplay" style="color:#94a3b8;font-size:13px;font-weight:600">Total: 0.00s</div>
+              <div id="elapsedDisplay" style="color:#94a3b8;font-size:13px;font-weight:600">Total: 00:00:00</div>
             </div>
             <div class="card" style="background:#0f172a;color:#e6eef8;padding:0;max-width:100%;overflow:hidden;">
               <div id="logToolbar" style="display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid rgba(230,238,248,0.12)">

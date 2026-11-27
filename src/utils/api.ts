@@ -55,7 +55,7 @@ function consoleFallback(entry: ApiLogEntry) {
 	} catch (e) { /* ignore fallback errors */ }
 }
 
-export async function postJson(url: string, payload: any, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+async function postJsonOnce(url: string, payload: any, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
 	// debug logging suppressed
 	const start = Date.now();
 	const startIso = new Date(start).toISOString();
@@ -81,7 +81,7 @@ export async function postJson(url: string, payload: any, timeout = 5000, header
 	}
 }
 
-export async function putJson(url: string, payload: any, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+async function putJsonOnce(url: string, payload: any, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
 	const start = Date.now();
 	const startIso = new Date(start).toISOString();
 	const opts: any = { timeout };
@@ -153,7 +153,7 @@ export function describeApiError(err: any): string {
 	return err.message ? String(err.message) : String(err);
 }
 
-export async function deleteJson(url: string, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+async function deleteJsonOnce(url: string, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
 	const start = Date.now();
 	const startIso = new Date(start).toISOString();
 	const opts: any = { timeout };
@@ -179,21 +179,100 @@ export async function deleteJson(url: string, timeout = 5000, headers?: Record<s
 }
 
 // Network-level failures (connection reset / refused, DNS hiccups) with no HTTP response.
-// Timeouts are excluded so a slow endpoint is not hit three times.
-const RETRYABLE_NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'ERR_SOCKET_CONNECTION_TIMEOUT']);
+// Timeouts are excluded so a slow endpoint is not hit repeatedly.
+const RETRYABLE_NETWORK_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'ERR_SOCKET_CONNECTION_TIMEOUT', 'ENOENT']); // ENOENT = transient DNS failure (getaddrinfo ENOENT)
 const GET_MAX_ATTEMPTS = 3;
 
-// GETs are idempotent, so dropped connections (seen as "read ECONNRESET" on the target API) are retried.
-export async function getJson(url: string, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
-	for (let attempt = 1; ; attempt += 1) {
+// ---------------------------------------------------------------------------
+// Run control: Stop button + automatic throttling when the SIS gateway/WAF blocks us
+// (HTTP 403 with an HTML "The request is blocked" page).
+// ---------------------------------------------------------------------------
+export const RUN_STOPPED_MESSAGE = 'Run stopped by user';
+let runCancelled = false;
+let blockedUntil = 0;
+let blockLevel = 0;
+let maxInFlight = Number.POSITIVE_INFINITY;
+let inFlight = 0;
+let throttleNotifier: ((message: string) => void) | undefined;
+const BLOCK_BASE_PAUSE_MS = 60000;
+const BLOCK_MAX_PAUSE_MS = 300000;
+const BLOCK_MAX_ATTEMPTS = 8;
+const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// One AbortController per run: Stop aborts every in-flight request at once (axios default signal covers all axios calls).
+let runAbort = new AbortController();
+axios.defaults.signal = runAbort.signal;
+export function resetRunControl() {
+	runCancelled = false; blockedUntil = 0; blockLevel = 0; maxInFlight = Number.POSITIVE_INFINITY; inFlight = 0;
+	runAbort = new AbortController();
+	axios.defaults.signal = runAbort.signal;
+}
+export function cancelRun() { runCancelled = true; try { runAbort.abort(); } catch (e) {} }
+export function isRunCancelled() { return runCancelled; }
+export function setThrottleNotifier(fn?: (message: string) => void) { throttleNotifier = fn; }
+function stoppedError() { const e: any = new Error(RUN_STOPPED_MESSAGE); e.code = 'RUN_STOPPED'; return e; }
+
+async function waitForGate() {
+	for (;;) {
+		if (runCancelled) throw stoppedError();
+		const wait = blockedUntil - Date.now();
+		if (wait <= 0) return;
+		await sleepMs(Math.min(wait, 1000));
+	}
+}
+async function acquireSlot() {
+	while (inFlight >= maxInFlight) {
+		if (runCancelled) throw stoppedError();
+		await sleepMs(100);
+	}
+	inFlight += 1;
+}
+function isGatewayBlock(err: any) {
+	const resp = err && err.response;
+	if (!resp || resp.status !== 403) return false;
+	const body = typeof resp.data === 'string' ? resp.data : '';
+	return /request is blocked|service unavailable|<html/i.test(body);
+}
+function onGatewayBlock() {
+	if (Date.now() < blockedUntil) return; // another case already triggered this pause
+	blockLevel += 1;
+	const pause = Math.min(BLOCK_BASE_PAUSE_MS * Math.pow(2, blockLevel - 1), BLOCK_MAX_PAUSE_MS);
+	blockedUntil = Date.now() + pause;
+	maxInFlight = Math.max(1, Math.min(Number.isFinite(maxInFlight) ? maxInFlight - 1 : 3, 3));
+	const msg = `The SIS gateway blocked requests (403). Pausing all cases for ${Math.round(pause / 1000)}s and limiting parallel requests to ${maxInFlight}.`;
+	try { if (throttleNotifier) throttleNotifier(msg); } catch (e) {}
+}
+
+// Runs one API call with: Stop support, gateway-block pause + retry, and retry on dropped connections.
+export async function withResilience<T>(call: () => Promise<T>, maxNetworkAttempts: number): Promise<T> {
+	let networkAttempts = 0;
+	let blockAttempts = 0;
+	for (;;) {
+		await waitForGate();
+		await acquireSlot();
 		try {
-			return await getJsonOnce(url, timeout, headers, logFn);
+			return await call();
 		} catch (err: any) {
+			if (runCancelled) throw stoppedError();
+			if (isGatewayBlock(err)) {
+				blockAttempts += 1;
+				if (blockAttempts > BLOCK_MAX_ATTEMPTS) throw err;
+				onGatewayBlock();
+				continue;
+			}
 			const retryable = err && !err.response && RETRYABLE_NETWORK_CODES.has(String(err.code || ''));
-			if (!retryable || attempt >= GET_MAX_ATTEMPTS) throw err;
-			await new Promise((r) => setTimeout(r, 300 * attempt));
+			networkAttempts += 1;
+			if (!retryable || networkAttempts >= maxNetworkAttempts) throw err;
+			await sleepMs(500 * networkAttempts + Math.floor(Math.random() * 400));
+		} finally {
+			inFlight = Math.max(0, inFlight - 1);
 		}
 	}
+}
+
+// GETs are idempotent, so dropped connections (seen as "read ECONNRESET" on the target API) are retried.
+export function getJson(url: string, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+	return withResilience(() => getJsonOnce(url, timeout, headers, logFn), GET_MAX_ATTEMPTS);
 }
 
 async function getJsonOnce(url: string, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
@@ -219,4 +298,21 @@ async function getJsonOnce(url: string, timeout = 5000, headers?: Record<string,
 		emitLog(entry, logFn);
 		throw err;
 	}
+}
+
+
+// Writes are retried only when the connection dropped with no HTTP response (never on 4xx/5xx), with backoff.
+const WRITE_MAX_ATTEMPTS = 5;
+export function withWriteRetry<T>(call: () => Promise<T>): Promise<T> {
+	return withResilience(call, WRITE_MAX_ATTEMPTS);
+}
+
+export function postJson(url: string, payload: any, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+	return withWriteRetry(() => postJsonOnce(url, payload, timeout, headers, logFn));
+}
+export function putJson(url: string, payload: any, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+	return withWriteRetry(() => putJsonOnce(url, payload, timeout, headers, logFn));
+}
+export function deleteJson(url: string, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+	return withWriteRetry(() => deleteJsonOnce(url, timeout, headers, logFn));
 }

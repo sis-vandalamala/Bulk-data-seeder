@@ -40,7 +40,8 @@ export async function releaseRecordLock(patientId: number, token: string, apiBas
         objectId: patientId,
         moduleId: 2030,
     };
-    const res = await axios.post(url, body, { headers, timeout: 10000, responseType: 'json' });
+    // own signal: the lock must be released even after the Stop button aborted the run's requests
+    const res = await axios.post(url, body, { headers, timeout: 10000, responseType: 'json', signal: new AbortController().signal });
     return res.data;
 }
 

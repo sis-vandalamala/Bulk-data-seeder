@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 
 import axios from 'axios';
-import { postJson, getJson, ApiLogEntry, describeApiError } from '../utils/api';
+import { postJson, getJson, ApiLogEntry, describeApiError, withWriteRetry, isRunCancelled } from '../utils/api';
 import createCaseSummary, { getCaseSummaryTemplateDefaults } from './caseSummary.service';
 import { requestRecordLock, releaseRecordLock, getPeriodBatches, createPeriod, createBatch, getRoomsForOrganization, getAppointmentTypeNameAndID, getFeeSchedules, getExternalFacilities } from './support.service';
 import { runDischargeFlow } from './discharge.service';
@@ -594,12 +594,12 @@ export async function createPatient(apiBaseUrl: string, token: string, patientPa
 	// Use axios directly for detailed debugging (status, headers, raw body)
 	try {
 		// suppressed debug payload log
-		const res = await axios.post(url, payload, {
+		const res = await withWriteRetry(() => axios.post(url, payload, {
 			headers,
-			timeout: 180000,
+			timeout: 60000,
 			responseType: 'text',
 			transformResponse: [(data) => data],
-		});
+		}));
 		let parsedResponse: any = null;
 		try {
 			parsedResponse = res.data ? JSON.parse(res.data) : null;
@@ -718,6 +718,22 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 	const findApptType = (id?: number) => (typeof id === 'number' ? apptTypesList.find((a) => extractApptTypeId(a) === id) : undefined);
 	const findRoom = (id?: number) => (typeof id === 'number' ? roomsList.find((r) => extractRoomId(r) === id) : undefined);
 
+	// Auto mode: an empty 400 from UpsertCaseSummary means the random room / appointment type was not valid for this org.
+	// Remember which ones failed (and which worked) so retries and later cases avoid the bad ones.
+	const okApptIds = new Set<number>(); const okRoomIds = new Set<number>();
+	const badApptCount = new Map<number, number>(); const badRoomCount = new Map<number, number>();
+	const goodPool = (list: any[], idOf: (x: any) => number | undefined, bad: Map<number, number>, ok: Set<number>) => {
+		const g = list.filter((x) => { const id = idOf(x); return id === undefined || ok.has(id) || (bad.get(id) || 0) < 2; });
+		return g.length ? g : list;
+	};
+	const isEmpty400 = (e: any) => {
+		const r = e && e.response;
+		if (!r || r.status !== 400) return false;
+		const d = r.data;
+		const msg = typeof d === 'string' ? d.trim() : (d && typeof d === 'object' ? String(d.message || '').trim() : '');
+		return !msg || msg === '{"message":""}';
+	};
+
 	// Manual mode: resolve room / appointment type once and validate them up front.
 	let manualRoom: { roomId?: number; roomName?: string } = {};
 	let manualAppt: { appointmentTypeId?: number; appointmentTypeName?: string } = {};
@@ -810,6 +826,23 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 		return `${CASE_STAGE_LABELS[stage]}: ${msg}`;
 	};
 
+	// Adaptive concurrency: when the environment times out / resets connections, run fewer cases in parallel; recover slowly.
+	let allowedCases = maxConcurrency;
+	let activeCases = 0;
+	let goodStreak = 0;
+	const isOverloadError = (msg: string) => /timeout of \d+ms exceeded|ECONNRESET|socket hang up|ECONNABORTED|ETIMEDOUT/i.test(msg);
+	const noteCaseOutcome = (ok: boolean, errMsg?: string) => {
+		if (ok) {
+			goodStreak += 1;
+			if (goodStreak >= 6 && allowedCases < maxConcurrency) { allowedCases += 1; goodStreak = 0; }
+			return;
+		}
+		goodStreak = 0;
+		if (errMsg && isOverloadError(errMsg) && allowedCases > 1) {
+			allowedCases -= 1;
+			runWarnings.push(`The SIS server is slow or dropping connections, so parallel cases were lowered to ${allowedCases}.`);
+		}
+	};
 	const makeRequest = async (index: number) => {
 		const autoName = isAutoMode && pickAutoName ? pickAutoName(index) : null;
 		const request: IGetDuplicatePatient = {
@@ -924,13 +957,13 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 			enter('createCase');
 			// Auto overrides: room, appointment type, fee schedule + randomized 15-min slot across the day
 			const autoTime = isAutoMode ? generateRandom15MinSlot(opts.dos) : null;
-			const autoRoom = isAutoMode ? pickRandomRoom(roomsList) : {};
-			const autoApptType = isAutoMode ? pickRandomApptType(usableApptTypes.length ? usableApptTypes : apptTypesList) : {};
+			let autoRoom: { roomId?: number; roomName?: string } = isAutoMode ? pickRandomRoom(goodPool(roomsList, extractRoomId, badRoomCount, okRoomIds)) : {};
+			let autoApptType: { appointmentTypeId?: number; appointmentTypeName?: string } = isAutoMode ? pickRandomApptType(goodPool(usableApptTypes.length ? usableApptTypes : apptTypesList, extractApptTypeId, badApptCount, okApptIds)) : {};
 			const autoFeeSchedule = isAutoMode ? pickRandomFeeSchedule(feeSchedulesList) : undefined;
-			const chosenRoom = isAutoMode ? autoRoom : manualRoom;
-			const chosenAppt = isAutoMode ? autoApptType : manualAppt;
+			let chosenRoom: { roomId?: number; roomName?: string } = isAutoMode ? autoRoom : manualRoom;
+			let chosenAppt: { appointmentTypeId?: number; appointmentTypeName?: string } = isAutoMode ? autoApptType : manualAppt;
 			const has = (v: any) => v !== undefined && v !== null;
-			const cs = await createCaseSummary({
+			const buildCreate = () => createCaseSummary({
 				apiBaseUrl,
 				token,
 				patientResponse: patientSource,
@@ -965,6 +998,31 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 					roomName: (autoRoom.roomName) ? autoRoom.roomName : undefined,
 				} : undefined,
 			});
+			let cs: any;
+			for (let createAttempt = 1; ; createAttempt += 1) {
+				try {
+					cs = await buildCreate();
+					if (isAutoMode) {
+						if (typeof chosenAppt.appointmentTypeId === 'number') okApptIds.add(chosenAppt.appointmentTypeId);
+						if (typeof chosenRoom.roomId === 'number') okRoomIds.add(chosenRoom.roomId);
+					}
+					break;
+				} catch (createErr: any) {
+					if (!isAutoMode || !isEmpty400(createErr) || createAttempt >= 4) throw createErr;
+					const aId = chosenAppt.appointmentTypeId; const rId = chosenRoom.roomId;
+					if (typeof aId === 'number' && !okApptIds.has(aId)) {
+						const n = (badApptCount.get(aId) || 0) + 1; badApptCount.set(aId, n);
+						if (n === 2) runWarnings.push(`Skipping appointment type "${chosenAppt.appointmentTypeName ?? ''}" (${aId}): case creation keeps failing with it.`);
+					}
+					if (typeof rId === 'number' && !okRoomIds.has(rId)) {
+						const n = (badRoomCount.get(rId) || 0) + 1; badRoomCount.set(rId, n);
+						if (n === 2) runWarnings.push(`Skipping room "${chosenRoom.roomName ?? ''}" (${rId}): case creation keeps failing with it.`);
+					}
+					autoRoom = pickRandomRoom(goodPool(roomsList, extractRoomId, badRoomCount, okRoomIds));
+					autoApptType = pickRandomApptType(goodPool(usableApptTypes.length ? usableApptTypes : apptTypesList, extractApptTypeId, badApptCount, okApptIds));
+					chosenRoom = autoRoom; chosenAppt = autoApptType;
+				}
+			}
 			out.caseSummaryResponse = cs;
 			const caseSummaryId = cs ? firstValidNumber([cs.caseSummaryId, cs.caseSummaryID]) : undefined;
 			if (!caseSummaryId) throw new Error(`UpsertCaseSummary returned no caseSummaryId (response: ${JSON.stringify(cs).slice(0, 300)})`);
@@ -1057,6 +1115,7 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 			outcomes[index - 1] = out;
 			totals.completed += 1;
 			if (out.status === 'passed') totals.passed += 1; else totals.failed += 1;
+			noteCaseOutcome(out.status === 'passed', out.error);
 			try { if (opts.onCaseComplete) opts.onCaseComplete(out, { ...totals }); } catch (e) {}
 		}
 	};
@@ -1068,8 +1127,11 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 						while (true) {
 							const current = nextIndex;
 							nextIndex += 1;
-							if (current > endIndex) break;
-							await makeRequest(current);
+							if (current > endIndex || isRunCancelled()) break;
+							while (activeCases >= allowedCases && !isRunCancelled()) await sleep(500);
+							if (isRunCancelled()) break;
+							activeCases += 1;
+							try { await makeRequest(current); } finally { activeCases -= 1; }
 						}
 					});
 					await Promise.all(workers);
@@ -1077,6 +1139,7 @@ export async function createBasicPatients(opts: CreateBasicPatientsOptions) {
 
 				const totalBatches = Math.ceil(total / CASE_BATCH_SIZE);
 				for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
+					if (isRunCancelled()) break;
 					const startIndex = batchIndex * CASE_BATCH_SIZE + 1;
 					const endIndex = Math.min(total, startIndex + CASE_BATCH_SIZE - 1);
 					const batchStartMs = Date.now();

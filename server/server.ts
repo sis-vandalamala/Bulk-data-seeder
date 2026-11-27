@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'path';
 import { loginUser, logoutUser, getUserOrganizations, setSessionOrganization, entityTypeLabel, ENTITY_TYPE_ANESTHESIA_BILLING } from './auth';
-import { setGlobalApiLogger, describeApiError } from '../src/utils/api';
+import { setGlobalApiLogger, describeApiError, resetRunControl, cancelRun, setThrottleNotifier, RUN_STOPPED_MESSAGE } from '../src/utils/api';
 import { postJson } from '../src/utils/api';
 import { createBasicPatients, CASE_STAGE_LABELS, isUsableAppointmentType } from '../src/services/patient.service';
 import { createInsurance, extractInsuranceInsertOverrides } from '../src/services/insurance.service';
@@ -143,7 +143,9 @@ const ANES_MANUAL_DEPTH_TRACKER = ['Financial Clearance Tracker', 'Clinical Docu
 type SeedFailure = { index: number; patientName?: string; patientId?: number; caseSummaryId?: number; stage?: string; error: string };
 type SeedJob = {
 	runId: string;
-	status: 'running' | 'finished' | 'error';
+	status: 'running' | 'finished' | 'error' | 'stopped';
+	stopRequested?: boolean;
+	stopped?: number; // cases cut short by the Stop button (not counted as failed)
 	targetTracker: string;
 	total: number;
 	completed: number;
@@ -207,13 +209,16 @@ app.post('/seed', (req, res) => {
 	const busy = runningJob();
 	if (busy) return res.status(409).json({ ok: false, error: `A seed run is already in progress (${busy.completed}/${busy.total} cases done). Wait for it to finish.`, runId: busy.runId });
 
+	resetRunControl();
+	// Manual mode now has a Target Tracker dropdown: name the run after the tracker that was picked (legacy action: createBasicPatients)
+	const pickedTracker = !isAuto && actionStr !== 'createBasicPatients' && actionStr !== 'dischargeCases';
 	const requestedDepth = isAuto ? target.flowDepth : (typeof opts.flowDepth === 'number' ? opts.flowDepth : target.flowDepth);
 	const total = Math.max(1, Number(opts.count) || 1);
 	const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 	const job: SeedJob = {
 		runId,
 		status: 'running',
-		targetTracker: isAuto ? target.label : ((isAnes ? ANES_MANUAL_DEPTH_TRACKER : MANUAL_DEPTH_TRACKER)[Math.max(0, Math.min(3, requestedDepth))] || target.label),
+		targetTracker: (isAuto || pickedTracker) ? target.label : ((isAnes ? ANES_MANUAL_DEPTH_TRACKER : MANUAL_DEPTH_TRACKER)[Math.max(0, Math.min(3, requestedDepth))] || target.label),
 		total,
 		completed: 0,
 		passed: 0,
@@ -224,13 +229,14 @@ app.post('/seed', (req, res) => {
 		logs: [],
 		startedAt: Date.now(),
 	};
-	if (!isAuto && requestedDepth >= 3) {
+	if (!isAuto && !pickedTracker && requestedDepth >= 3) {
 		job.targetTracker = String(opts.insuranceType || '').toLowerCase() === 'create' ? 'Insurance Billing / Balance-Reconciliation Tracker' : 'Patient Statements Tracker';
 	}
 	rememberJob(job);
 	const logger = (entry: any) => { try { job.logs.push(entry); } catch (e) {} };
 	// set global logger so postJson calls anywhere will be captured
 	setGlobalApiLogger(logger);
+	setThrottleNotifier((m) => { if (!job.warnings.includes(m)) job.warnings.push(m); });
 	// Respond right away; the UI polls GET /seed/status for live progress
 	res.json({ ok: true, runId, total, targetTracker: job.targetTracker, warnings: job.warnings });
 
@@ -308,10 +314,12 @@ app.post('/seed', (req, res) => {
 				onCaseStage: (index, stage) => { job.inStage[index] = CASE_STAGE_LABELS[stage]; },
 				onCaseComplete: (r, totals) => {
 					delete job.inStage[r.index];
-					job.completed = totals.completed;
+					const cutShort = r.status === 'failed' && String(r.error || '').includes(RUN_STOPPED_MESSAGE);
+					if (cutShort) job.stopped = (job.stopped || 0) + 1;
+					job.completed = totals.completed - (job.stopped || 0);
 					job.passed = totals.passed;
-					job.failed = totals.failed;
-					if (r.status === 'failed') {
+					job.failed = totals.failed - (job.stopped || 0);
+					if (r.status === 'failed' && !cutShort) {
 						job.failures.push({ index: r.index, patientName: r.patientName, patientId: r.patientId, caseSummaryId: r.caseSummaryId, stage: r.failedStageLabel, error: r.error || 'Unknown error' });
 					}
 				},
@@ -319,10 +327,11 @@ app.post('/seed', (req, res) => {
 			if (svcRes && svcRes.ok === false && svcRes.error && !Array.isArray(svcRes.results)) throw new Error(svcRes.error);
 			if (svcRes && Array.isArray(svcRes.warnings)) job.warnings.push(...svcRes.warnings);
 			const runElapsedMs = Date.now() - runStart;
-			job.status = 'finished';
+			job.status = job.stopRequested ? 'stopped' : 'finished';
 			job.finishedAt = Date.now();
+			if (job.stopRequested) { job.completed = job.passed + job.failed; job.stopped = Math.max(0, job.total - job.completed); }
 			job.response = {
-				ok: job.failed === 0,
+				ok: job.failed === 0 && !job.stopRequested,
 				targetTracker: job.targetTracker,
 				summary: svcRes ? svcRes.summary : undefined,
 				warnings: job.warnings,
@@ -342,8 +351,19 @@ app.post('/seed', (req, res) => {
 			job.response = { ok: false, error: job.error, targetTracker: job.targetTracker, warnings: job.warnings, runElapsedMs: Date.now() - runStart, tokenPresent: !!token };
 		} finally {
 			setGlobalApiLogger(undefined);
+			setThrottleNotifier(undefined);
+			if (job.stopRequested) resetRunControl(); // later requests (org change, dropdowns) must not be treated as stopped
 		}
 	})();
+});
+
+// Stop button: no new cases start and in-flight cases end at their next API call.
+app.post('/seed/stop', (_req, res) => {
+	const job = runningJob();
+	if (!job) return res.json({ ok: true, stopped: false, message: 'No run is in progress' });
+	job.stopRequested = true;
+	cancelRun();
+	res.json({ ok: true, stopped: true, runId: job.runId });
 });
 
 // Live progress for a seed run. `logsFrom` lets the UI fetch only log entries it has not seen yet.
@@ -364,6 +384,8 @@ app.get('/seed/status', (req, res) => {
 		completed: job.completed,
 		passed: job.passed,
 		failed: job.failed,
+		stopped: job.stopped || 0,
+		stopRequested: !!job.stopRequested,
 		inProgress: Object.keys(job.inStage).length,
 		stageCounts,
 		failures: job.failures,
@@ -387,6 +409,7 @@ function runConfigJob(req: express.Request, res: express.Response, label: string
 	if (busy) return res.status(409).json({ ok: false, error: `Another run is in progress (${busy.completed}/${busy.total} done). Wait for it to finish.`, runId: busy.runId });
 	const total = Math.max(1, Number(opts.count) || 1);
 	const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+	resetRunControl();
 	const job: SeedJob = { runId, status: 'running', targetTracker: label, total, completed: 0, passed: 0, failed: 0, inStage: {}, failures: [], warnings: [], logs: [], startedAt: Date.now() };
 	rememberJob(job);
 	const logger = (entry: any) => { try { job.logs.push(entry); } catch (e) {} };

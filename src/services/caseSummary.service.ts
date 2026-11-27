@@ -6,7 +6,7 @@ import { postJson, ApiLogEntry } from '../utils/api';
 import type { ICaseSummary, IPatient } from '../models/caseSummary.interface';
 
 const CASE_SUMMARY_ENDPOINT = '/api/CaseSummaryComplex/Gemini/UpsertCaseSummary';
-const UPSERT_MAX_ATTEMPTS = 4;
+const UPSERT_MAX_ATTEMPTS = 2; // dropped connections are already retried inside postJson
 const UPSERT_BASE_DELAY_MS = 350;
 const templatePath = path.join(__dirname, '..', 'reqTemplates', 'caseSummary.req.json');
 const caseGuarantorTemplatePath = path.join(__dirname, '..', 'reqTemplates', 'caseGuarantor.json');
@@ -375,7 +375,7 @@ export async function createCaseSummary({
 	physicianIdOverride,
 	physicianNameOverride,
 	feeScheduleOverride,
-	timeoutMs = 180000,
+	timeoutMs = 60000, // a healthy call answers in seconds; longer means the server is stuck
  	logFn,
  	autoStampToday = true,
  	procedureAdjustments,
@@ -639,7 +639,9 @@ export async function createCaseSummary({
 		} catch (err: any) {
 			lastErr = err;
 			const status = err && err.response ? err.response.status : (typeof err?.status === 'number' ? err.status : undefined);
-			const retryable = !err || !err.response || status === 429 || (typeof status === 'number' && status >= 500);
+			// A timeout is NOT retried: the server may still be creating the case, and a retry could duplicate it.
+			const timedOut = !!err && !err.response && (err.code === 'ECONNABORTED' || /timeout/i.test(String(err.message || '')));
+			const retryable = !timedOut && (!err || !err.response || status === 429 || (typeof status === 'number' && status >= 500));
 			if (!retryable || attempt === UPSERT_MAX_ATTEMPTS) {
 				// UpsertCaseSummary usually answers a bad reference with an empty 400 ({"message":""}).
 				// Attach the values we sent so the failure can be traced to a specific room / appointment type / CPT.
