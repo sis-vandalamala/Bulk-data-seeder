@@ -1,4 +1,4 @@
-import { postJson, getJson } from '../src/utils/api';
+import { postJson, postJsonFailFast, getJson } from '../src/utils/api';
 
 // Facility entityType values returned by GET /api/enterprise/facility/{id}
 export const ENTITY_TYPE_ANESTHESIA_BILLING = 2;
@@ -51,7 +51,7 @@ export async function loginUser(apiUrl: string | undefined, username: string, pa
 		const loginUrl = `${base}/api/Login/LoginUser`;
 		const body = { userName: username, password };
 		const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-		const data = await postJson(loginUrl, body, 30000, headers, logFn);
+		const data = await postJsonFailFast(loginUrl, body, 30000, headers, logFn);
 		// extract token from common shapes
 		let token: string | undefined = undefined;
 		if (!data) token = undefined;

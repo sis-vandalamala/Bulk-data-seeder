@@ -203,7 +203,7 @@ const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 let runAbort = new AbortController();
 axios.defaults.signal = runAbort.signal;
 export function resetRunControl() {
-	runCancelled = false; blockedUntil = 0; blockLevel = 0; maxInFlight = Number.POSITIVE_INFINITY; inFlight = 0;
+	runCancelled = false; blockedUntil = 0; blockLevel = 0; successStreak = 0; maxInFlight = Number.POSITIVE_INFINITY; inFlight = 0;
 	runAbort = new AbortController();
 	axios.defaults.signal = runAbort.signal;
 }
@@ -233,8 +233,21 @@ function isGatewayBlock(err: any) {
 	const body = typeof resp.data === 'string' ? resp.data : '';
 	return /request is blocked|service unavailable|<html/i.test(body);
 }
+// Recovery: after a streak of successful calls, ease the throttle back (shorter next pause, one more parallel request).
+const RECOVERY_STREAK = 20;
+const RECOVERY_MAX_PARALLEL = 6;
+let successStreak = 0;
+function onCallSuccess() {
+	if (blockLevel === 0 && !Number.isFinite(maxInFlight)) return;
+	successStreak += 1;
+	if (successStreak < RECOVERY_STREAK) return;
+	successStreak = 0;
+	if (blockLevel > 0) blockLevel -= 1;
+	if (Number.isFinite(maxInFlight)) maxInFlight = maxInFlight + 1 > RECOVERY_MAX_PARALLEL ? Number.POSITIVE_INFINITY : maxInFlight + 1;
+}
 function onGatewayBlock() {
 	if (Date.now() < blockedUntil) return; // another case already triggered this pause
+	successStreak = 0;
 	blockLevel += 1;
 	const pause = Math.min(BLOCK_BASE_PAUSE_MS * Math.pow(2, blockLevel - 1), BLOCK_MAX_PAUSE_MS);
 	blockedUntil = Date.now() + pause;
@@ -251,7 +264,9 @@ export async function withResilience<T>(call: () => Promise<T>, maxNetworkAttemp
 		await waitForGate();
 		await acquireSlot();
 		try {
-			return await call();
+			const result = await call();
+			onCallSuccess();
+			return result;
 		} catch (err: any) {
 			if (runCancelled) throw stoppedError();
 			if (isGatewayBlock(err)) {
@@ -305,6 +320,11 @@ async function getJsonOnce(url: string, timeout = 5000, headers?: Record<string,
 const WRITE_MAX_ATTEMPTS = 5;
 export function withWriteRetry<T>(call: () => Promise<T>): Promise<T> {
 	return withResilience(call, WRITE_MAX_ATTEMPTS);
+}
+
+// Single attempt, no gateway-block pause/retry: used for interactive Login so a 403 is reported immediately.
+export function postJsonFailFast(url: string, payload: any, timeout = 30000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
+	return postJsonOnce(url, payload, timeout, headers, logFn);
 }
 
 export function postJson(url: string, payload: any, timeout = 5000, headers?: Record<string, any>, logFn?: (entry: ApiLogEntry) => void) {
