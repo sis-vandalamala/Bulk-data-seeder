@@ -11,6 +11,8 @@
   const contractsView = $('contractsView');
   const transactionsView = $('transactionsView');
   const caseFlagsView = $('caseFlagsView');
+  const feeScheduleView = $('feeScheduleView');
+  const insuranceView = $('insuranceView');
   const facilityId = $('facilityId');
   const apiUrl = $('apiUrl');
   const username = $('username');
@@ -145,11 +147,13 @@
 
   function setActiveView(viewName){
     if (!isAuthenticated) return;
-    const nextView = ['contracts', 'transactions', 'caseFlags'].includes(viewName) ? viewName : 'caseCreation';
+    const nextView = ['contracts', 'transactions', 'caseFlags', 'feeSchedule', 'insurance'].includes(viewName) ? viewName : 'caseCreation';
     setVisibility(caseCreationView, nextView === 'caseCreation', 'block');
     setVisibility(contractsView, nextView === 'contracts', 'block');
     setVisibility(transactionsView, nextView === 'transactions', 'block');
     setVisibility(caseFlagsView, nextView === 'caseFlags', 'block');
+    setVisibility(feeScheduleView, nextView === 'feeSchedule', 'block');
+    setVisibility(insuranceView, nextView === 'insurance', 'block');
     document.querySelectorAll('.side-nav-btn').forEach(btn => {
       const isActive = btn.getAttribute('data-view') === nextView;
       btn.classList.toggle('active', isActive);
