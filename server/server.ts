@@ -1,5 +1,8 @@
 import express from 'express';
 import path from 'path';
+import fs from 'fs';
+import os from 'os';
+import { exec } from 'child_process';
 import { loginUser, logoutUser, getUserOrganizations, setSessionOrganization, entityTypeLabel, ENTITY_TYPE_ANESTHESIA_BILLING } from './auth';
 import { setGlobalApiLogger, describeApiError, resetRunControl, cancelRun, setThrottleNotifier, RUN_STOPPED_MESSAGE } from '../src/utils/api';
 import { postJson } from '../src/utils/api';
@@ -31,7 +34,9 @@ app.use((req, _res, next) => {
 });
 
 // serve UI
-app.use('/ui', express.static(path.join(__dirname, '..', 'src', 'ui')));
+const uiDir = path.join(__dirname, '..', 'src', 'ui');
+app.use(express.static(uiDir));
+app.use('/ui', express.static(uiDir)); // legacy path (logo references /ui/assets)
 
 app.post('/login', async (req, res) => {
 	const { username, password, facilityId, apiUrl, orgType } = req.body || {};
@@ -593,6 +598,22 @@ app.post('/support-data', async (req, res) => {
 });
 
 const port = process.env.PORT ? Number(process.env.PORT) : 4000;
-app.listen(port, () => {});
+app.listen(port, () => {
+	// Open the browser on first start only. nodemon restarts this process whenever
+	// server/restart.json changes, so a heartbeat file tells us if a previous
+	// instance was alive moments ago (restart) or not (fresh start).
+	const marker = path.join(os.tmpdir(), `bulk-data-seeder-${port}.alive`);
+	let recentlyAlive = false;
+	try { recentlyAlive = Date.now() - fs.statSync(marker).mtimeMs < 10000; } catch (e) {}
+	const beat = () => { try { fs.writeFileSync(marker, String(Date.now())); } catch (e) {} };
+	beat();
+	setInterval(beat, 2000).unref();
+	if (!recentlyAlive && !process.env.NO_OPEN_BROWSER) {
+		const url = `http://localhost:${port}`;
+		const cmd = process.platform === 'win32' ? `start "" "${url}"`
+			: process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+		exec(cmd, () => {});
+	}
+});
 
 export default app;

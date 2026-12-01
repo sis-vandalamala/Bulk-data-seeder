@@ -86,7 +86,7 @@ npm start
 npm run dev:server
 ```
 
-The server starts on **http://localhost:4000** by default. Open **http://localhost:4000/ui/** in a browser to access the interface.
+The server starts on **http://localhost:4000** by default. Open **http://localhost:4000/** in a browser to access the interface.
 
 ---
 
@@ -338,7 +338,7 @@ The **flow depth** controls how far down the pipeline each patient progresses:
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/ui/*` | GET | Serves the browser UI (static files) |
+| `/` | GET | Serves the browser UI (static files; `/ui/*` also works) |
 | `/login` | POST | Authenticates against the Gemini API. Body: `{apiUrl, username, password, facilityId}`. Returns `{ok, token, orgId, logs}` |
 | `/logout` | POST | Clears session token. Body: `{token}` |
 | `/seed` | POST | **Main seeding endpoint.** Body: `{opts: {...}}`. Starts a background run (insurance creation + per-case pipeline) and returns immediately with `{ok, runId, total, targetTracker, warnings}`. Returns 409 while another run is in progress. |
