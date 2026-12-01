@@ -1,0 +1,3 @@
+{
+  "note": "Save this file (or type rs in the nodemon terminal) to restart the seeder server. Editing source files does NOT restart it, so running seed jobs are not killed."
+}

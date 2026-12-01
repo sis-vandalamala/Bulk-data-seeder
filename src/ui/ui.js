@@ -1,23 +1,22 @@
 (()=>{
   const $ = id => document.getElementById(id);
   const mode = $('mode');
+  const contractsMode = $('contractsMode');
+  const transactionsMode = $('transactionsMode');
   const manualPanel = $('manualModePanel');
   const autoPanel = $('autoModePanel');
+  const authView = $('authView');
+  const appShell = $('appShell');
+  const caseCreationView = $('caseCreationView');
+  const contractsView = $('contractsView');
+  const transactionsView = $('transactionsView');
+  const caseFlagsView = $('caseFlagsView');
   const facilityId = $('facilityId');
   const apiUrl = $('apiUrl');
   const username = $('username');
   const password = $('password');
-  const autoFacilityId = $('autoFacilityId');
-  const autoApiUrl = $('autoApiUrl');
-  const autoUsername = $('autoUsername');
-  const autoPassword = $('autoPassword');
   const loginBtn = $('loginBtn');
-  const loginCard = $('loginCard');
-  const loginCardBody = $('loginCardBody');
-  const loginCollapseBtn = $('loginCollapseBtn');
-  const loginCollapseIcon = $('loginCollapseIcon');
-  const loginCollapseLabel = $('loginCollapseLabel');
-  const autoLoginBtn = $('autoLoginBtn');
+  const logoutBtn = $('logoutBtn');
   const suffix = $('suffix');
   const count = $('count');
   const concurrency = $('concurrency');
@@ -43,21 +42,59 @@
   const insurancePriority = document.getElementById('insurancePriority');
   const dosInput = $('dos');
   const runBtn = $('runBtn');
-  const autoRunBtn = $('autoRunBtn');
+  const seedCard = $('seedCard');
+  const supportCard = $('supportCard');
   const logoEl = document.querySelector('.logo');
   const pwdToggle = document.getElementById('pwdToggle');
   const flowDepth = $('flowDepth');
   const flowDepthLabel = $('flowDepthLabel');
   const flowSteps = $('flowSteps');
   const autoActionSelect = $('autoActionSelect');
-  const autoRunCard = $('autoRunCard');
+  const manualActionSelect = $('manualActionSelect');
+  const autoRunBtn = $('autoRunBtn');
+  const contractsAutoCount = $('contractsAutoCount');
+  const contractsManualCount = $('contractsManualCount');
+  const contractsSendBtn = $('contractsSendBtn');
+  const contractsStatus = $('contractsStatus');
+  const contractsAutoPanel = $('contractsAutoPanel');
+  const contractsManualPanel = $('contractsManualPanel');
+  const contractEffectiveDate = $('contractEffectiveDate');
+  const contractExpiryDate = $('contractExpiryDate');
+  const contractType = $('contractType');
+  const contractNotes = $('contractNotes');
+  const contractPctBilledChargesWrap = $('contractPctBilledChargesWrap');
+  const contractPctBilledCharges = $('contractPctBilledCharges');
+  const contractPctAllowedWrap = $('contractPctAllowedWrap');
+  const contractPctAllowed = $('contractPctAllowed');
+  const transactionsAutoPanel = $('transactionsAutoPanel');
+  const transactionsManualPanel = $('transactionsManualPanel');
+  const transactionsAutoCount = $('transactionsAutoCount');
+  const transactionsManualCount = $('transactionsManualCount');
+  const transactionCodeType = $('transactionCodeType');
+  const transactionCodeToDebit = $('transactionCodeToDebit');
+  const transactionCodeToCredit = $('transactionCodeToCredit');
+  const transactionsSendBtn = $('transactionsSendBtn');
+  const transactionsStatus = $('transactionsStatus');
+  const caseFlagsMode = $('caseFlagsMode');
+  const caseFlagsAutoPanel = $('caseFlagsAutoPanel');
+  const caseFlagsManualPanel = $('caseFlagsManualPanel');
+  const caseFlagsAutoCount = $('caseFlagsAutoCount');
+  const caseFlagsManualCount = $('caseFlagsManualCount');
+  const caseFlagName = $('caseFlagName');
+  const caseFlagAbbreviation = $('caseFlagAbbreviation');
+  const caseFlagColor = $('caseFlagColor');
+  const caseFlagVisibilityGroup = $('caseFlagVisibilityGroup');
+  const caseFlagsSendBtn = $('caseFlagsSendBtn');
+  const caseFlagsStatus = $('caseFlagsStatus');
   const logEl = document.getElementById('logCard');
   const logTableBody = document.getElementById('logTableBody');
   const logFilter = document.getElementById('logFilter');
   const logClearBtn = document.getElementById('logClearBtn');
   const logAutoScroll = document.getElementById('logAutoScroll');
+  let isAnesOrg = false; // set after login from the org type
   const logBuffer = [];
   const LOG_BUFFER_LIMIT = 400;
+  let isAuthenticated = false;
   function isErrorStatus(status){
     if (status === null || typeof status === 'undefined') return false;
     const str = String(status).toLowerCase();
@@ -75,12 +112,19 @@
     return true;
   }
   const elapsedEl = document.getElementById('elapsedDisplay');
-  const runProgressFill = document.getElementById('runProgressFill');
-  const runProgressLabel = document.getElementById('runProgressLabel');
-  const runProgressWrap = document.getElementById('runProgressWrap');
-  const autoRunProgressFill = document.getElementById('autoRunProgressFill');
-  const autoRunProgressLabel = document.getElementById('autoRunProgressLabel');
-  const autoRunProgressWrap = document.getElementById('autoRunProgressWrap');
+  const HIDDEN_CLASS = 'is-hidden';
+
+  function setVisibility(el, visible, displayMode = 'block') {
+    if (!el) return;
+    const displayClass = displayMode === 'flex' ? 'is-flex' : 'is-block';
+    el.classList.toggle(HIDDEN_CLASS, !visible);
+    if (visible) {
+      el.classList.add(displayClass);
+      el.classList.remove(displayMode === 'flex' ? 'is-block' : 'is-flex');
+    } else {
+      el.classList.remove('is-block', 'is-flex');
+    }
+  }
 
   // Bind default Date of Service to today's date (YYYY-MM-DD) if not already set
   if (dosInput && !dosInput.value) {
@@ -95,31 +139,83 @@
 
   function syncModePanels(){
     const current = mode ? mode.value : 'manual';
-    if (manualPanel) manualPanel.style.display = current === 'manual' ? '' : 'none';
-    if (autoPanel) autoPanel.style.display = current === 'auto' ? '' : 'none';
+    setVisibility(manualPanel, current === 'manual', 'block');
+    setVisibility(autoPanel, current === 'auto', 'block');
   }
-  syncModePanels();
-  if (mode) mode.addEventListener('change', () => {
+
+  function setActiveView(viewName){
+    if (!isAuthenticated) return;
+    const nextView = ['contracts', 'transactions', 'caseFlags'].includes(viewName) ? viewName : 'caseCreation';
+    setVisibility(caseCreationView, nextView === 'caseCreation', 'block');
+    setVisibility(contractsView, nextView === 'contracts', 'block');
+    setVisibility(transactionsView, nextView === 'transactions', 'block');
+    setVisibility(caseFlagsView, nextView === 'caseFlags', 'block');
+    document.querySelectorAll('.side-nav-btn').forEach(btn => {
+      const isActive = btn.getAttribute('data-view') === nextView;
+      btn.classList.toggle('active', isActive);
+    });
     syncModePanels();
-    try {
-      // when in manual mode, make the count field read-only; when auto, allow editing
-      if (count) count.readOnly = (mode.value === 'manual');
-      // reflect the same for autoCount visibility (existing UI handles panel switching)
-    } catch (e) {}
+  }
+
+  document.querySelectorAll('.side-nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => setActiveView(btn.getAttribute('data-view')));
   });
-  // initialize count readonly based on current mode
-  try { if (count) count.readOnly = (mode && mode.value ? mode.value === 'manual' : true); } catch (e) {}
+  syncModePanels();
+  if (mode) mode.addEventListener('change', syncModePanels);
+  function syncContractsModePanels(){
+    const current = contractsMode ? contractsMode.value : 'auto';
+    setVisibility(contractsAutoPanel, current === 'auto', 'block');
+    setVisibility(contractsManualPanel, current === 'manual', 'block');
+  }
+  syncContractsModePanels();
+  if (contractsMode) contractsMode.addEventListener('change', syncContractsModePanels);
+  function syncContractTypeFields(){
+    const isPctBilledCharges = contractType && contractType.value === '% of Billed Charges';
+    const isContractFeeSchedule = contractType && contractType.value === 'Contract Fee Schedule';
+    setVisibility(contractPctBilledChargesWrap, isPctBilledCharges, 'block');
+    setVisibility(contractPctAllowedWrap, isContractFeeSchedule, 'block');
+  }
+  syncContractTypeFields();
+  if (contractType) contractType.addEventListener('change', syncContractTypeFields);
+  function syncTransactionsModePanels(){
+    const current = transactionsMode ? transactionsMode.value : 'auto';
+    setVisibility(transactionsAutoPanel, current === 'auto', 'block');
+    setVisibility(transactionsManualPanel, current === 'manual', 'block');
+  }
+  syncTransactionsModePanels();
+  if (transactionsMode) transactionsMode.addEventListener('change', syncTransactionsModePanels);
+  function syncCaseFlagsModePanels(){
+    const current = caseFlagsMode ? caseFlagsMode.value : 'auto';
+    setVisibility(caseFlagsAutoPanel, current === 'auto', 'block');
+    setVisibility(caseFlagsManualPanel, current === 'manual', 'block');
+  }
+  syncCaseFlagsModePanels();
+  if (caseFlagsMode) caseFlagsMode.addEventListener('change', syncCaseFlagsModePanels);
+  if (caseFlagAbbreviation) {
+    caseFlagAbbreviation.addEventListener('input', () => {
+      caseFlagAbbreviation.value = caseFlagAbbreviation.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
+    });
+  }
+  let caseFlagVisibility = 'Clinical';
+  if (caseFlagVisibilityGroup) {
+    caseFlagVisibilityGroup.querySelectorAll('.case-flag-visibility-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        caseFlagVisibility = btn.getAttribute('data-value');
+        caseFlagVisibilityGroup.querySelectorAll('.case-flag-visibility-btn').forEach(b => b.classList.toggle('active', b === btn));
+      });
+    });
+  }
+  try { if (count) count.readOnly = false; } catch (e) {}
 
   function initFlowDepthControls(inputEl, labelEl, stepsEl){
     if (!inputEl || !labelEl) return;
     const update = () => {
       const v = Number(inputEl.value);
-      let txt = '';
-      if (v===0) txt = 'Create only (patient + case summary)';
-      else if (v===1) txt = 'Through Discharge';
-      else if (v===2) txt = 'Through Cases-to-Code (no charge entry)';
-      else txt = 'Full: Charge Entry';
-      labelEl.textContent = txt;
+      const texts = isAnesOrg
+        ? ['Create only (patient + case summary)', 'Through Verification Complete', 'Through Clinical Documentation (no charge entry)', 'Full: Coding/Charge Entry (Ready for Bill)']
+        : ['Create only (patient + case summary)', 'Through Discharge', 'Through Cases-to-Code (no charge entry)', 'Full: Charge Entry'];
+      labelEl.textContent = texts[Math.max(0, Math.min(3, v))];
+      try { if (typeof updateFlowTrackerHint === 'function') updateFlowTrackerHint(); } catch (e) {}
       try { labelEl.dataset.depth = String(v); } catch (e) {}
       try { inputEl.dataset.depth = String(v); } catch (e) {}
       try {
@@ -149,62 +245,195 @@
     }
     update();
   }
+  // Manual mode: the Target Tracker dropdown decides how far the flow runs (same depths as Auto mode)
+  const TRACKER_DEPTH = {
+    financialClearance: 0, casesToCodeTracker: 1, clinicalDocumentation: 1, chargeEntryTracker: 2, anesCodingChargeEntry: 2,
+    insuranceBilling: 3, balanceReconciliation: 3, revenueCycleManagement: 3, patientStatements: 3,
+  };
+  const INSURED_TRACKERS = ['insuranceBilling', 'balanceReconciliation', 'revenueCycleManagement'];
+  function updateFlowTrackerHint(){
+    const el = document.getElementById('flowTrackerHint');
+    if (!el || !manualActionSelect) return;
+    const key = manualActionSelect.value;
+    if (flowDepth && key in TRACKER_DEPTH) flowDepth.value = String(TRACKER_DEPTH[key]);
+    const opt = manualActionSelect.selectedOptions && manualActionSelect.selectedOptions[0];
+    let text = `Cases will land in: ${opt ? opt.textContent : ''}`;
+    const ins = document.querySelector('input[name="insuranceType"]:checked');
+    const insured = ins && (ins.value === 'create' || ins.value === 'select');
+    if (INSURED_TRACKERS.includes(key) && !insured) text += ' — choose Insurance "Create" or "Select", otherwise the cases are self-pay and go to Patient Statements.';
+    else if (INSURED_TRACKERS.includes(key) && ins && ins.value === 'create') text += ' (Insurance set to Create; a suffix is required).';
+    if (key === 'patientStatements' && insured) text += ' — set Insurance to "None" for self-pay cases.';
+    el.textContent = text;
+  }
+  // Picking an insurance tracker (Insurance Billing / Balance-Reconciliation / RCM) needs insured cases: switch Insurance to Create.
+  // Picking Patient Statements needs self-pay cases: switch Insurance to None.
+  if (manualActionSelect) manualActionSelect.addEventListener('change', () => {
+    try {
+      const key = manualActionSelect.value;
+      const cur = document.querySelector('input[name="insuranceType"]:checked');
+      const want = INSURED_TRACKERS.includes(key) ? (cur && cur.value === 'none' ? 'create' : null) : (key === 'patientStatements' && cur && cur.value !== 'none' ? 'none' : null);
+      if (want) { const r = document.querySelector('input[name="insuranceType"][value="' + want + '"]'); if (r) r.click(); }
+    } catch (e) {}
+    updateFlowTrackerHint();
+  });
   initFlowDepthControls(flowDepth, flowDepthLabel, flowSteps);
+  try {
+    document.querySelectorAll('input[name="insuranceType"]').forEach(r => r.addEventListener('change', updateFlowTrackerHint));
+    updateFlowTrackerHint();
+  } catch (e) {}
+  // Target tracker lists differ by org type (clinical facility vs Anesthesia Billing desktop)
+  const CLINICAL_TRACKER_OPTIONS = autoActionSelect ? autoActionSelect.innerHTML : '';
+  if (manualActionSelect) { manualActionSelect.innerHTML = CLINICAL_TRACKER_OPTIONS; try { updateFlowTrackerHint(); } catch (e) {} }
+  const ANES_TRACKER_OPTIONS = [
+    '<option value="financialClearance">Financial Clearance Tracker</option>',
+    '<option value="clinicalDocumentation">Clinical Documentation Tracker</option>',
+    '<option value="anesCodingChargeEntry">Coding/Charge Entry Tracker</option>',
+    '<option value="insuranceBilling">Insurance Billing Tracker</option>',
+    '<option value="patientStatements">Patient Statements Tracker</option>',
+    '<option value="balanceReconciliation">Balance/Reconciliation Tracker</option>',
+    '<option value="revenueCycleManagement">Revenue Cycle Management Tracker</option>',
+    '<option value="remittancePosting" disabled>Remittance Posting Tracker (not supported yet)</option>',
+  ].join('');
+  // Manual workflow step names per org type
+  const FLOW_STEP_LABELS = {
+    clinical: ['Create Case', 'Discharge', 'Cases to Code', 'Charge Entry'],
+    anes: ['Create Case', 'Verify', 'Document', 'Code/Charge'],
+  };
+  function applyOrgTrackers(anes) {
+    isAnesOrg = !!anes;
+    if (autoActionSelect) {
+      autoActionSelect.innerHTML = isAnesOrg ? ANES_TRACKER_OPTIONS : CLINICAL_TRACKER_OPTIONS;
+      autoActionSelect.selectedIndex = 0;
+    }
+    if (manualActionSelect) {
+      manualActionSelect.innerHTML = isAnesOrg ? ANES_TRACKER_OPTIONS : CLINICAL_TRACKER_OPTIONS;
+      manualActionSelect.selectedIndex = 0;
+    }
+    try {
+      const names = FLOW_STEP_LABELS[isAnesOrg ? 'anes' : 'clinical'];
+      document.querySelectorAll('#flowSteps .flow-step').forEach((el) => {
+        const lbl = el.querySelector('.label');
+        const i = Number(el.getAttribute('data-step'));
+        if (lbl && names[i]) lbl.textContent = names[i];
+      });
+      if (flowDepth) flowDepth.dispatchEvent(new Event('input'));
+    } catch (e) {}
+    try { updateAutoActionHint(); } catch (e) {}
+    try { updateFlowTrackerHint(); } catch (e) {}
+  }
+  // Auto mode: describe what each target tracker does (Anes Billing hints are used for Anes Billing orgs)
+  const ANES_AUTO_TRACKER_HINTS = {
+    financialClearance: 'Anes Billing: creates patient + case (with insurance). Case stays Scheduled until verified.',
+    clinicalDocumentation: 'Anes Billing: creates the case and marks Verification Complete; it waits in Clinical Documentation.',
+    anesCodingChargeEntry: 'Anes Billing: verifies and documents the case (Performed, anesthesia times, Anesthesiologist/CRNA, Documentation Complete).',
+    insuranceBilling: 'Anes Billing full flow with insurance: verify → document → code/charge (formula amount, Ready for Bill).',
+    patientStatements: 'Anes Billing full flow without insurance (self-pay): verify → document → code/charge (Ready for Bill).',
+    balanceReconciliation: 'Anes Billing full flow with insurance through charge entry; charges appear in Balance/Reconciliation.',
+    revenueCycleManagement: 'Anes Billing full flow with insurance through charge entry; balances appear in Revenue Cycle Management.',
+  };
+  const AUTO_TRACKER_HINTS = {
+    financialClearance: 'Creates patient + case (with insurance). Case stays Scheduled.',
+    casesToCodeTracker: 'Creates the case and discharges it (status Performed).',
+    chargeEntryTracker: 'Creates, discharges and codes the case (status Ready to Charge).',
+    insuranceBilling: 'Full flow with insurance: create → discharge → code → charge entry (Ready for Bill).',
+    patientStatements: 'Full flow without insurance (self-pay): create → discharge → code → charge entry.',
+    balanceReconciliation: 'Full flow with insurance through charge entry; charges appear in Balance/Reconciliation.',
+    revenueCycleManagement: 'Full flow with insurance through charge entry; balances appear in Revenue Cycle Management.',
+  };
+  function updateAutoActionHint(){
+    const el = document.getElementById('autoActionHint');
+    if (el && autoActionSelect) el.textContent = (isAnesOrg ? ANES_AUTO_TRACKER_HINTS : AUTO_TRACKER_HINTS)[autoActionSelect.value] || '';
+  }
+  if (autoActionSelect) { autoActionSelect.addEventListener('change', updateAutoActionHint); updateAutoActionHint(); }
   // Auto mode uses an action select instead of a flow depth slider
 
-  function createProgressController(parts = {}){
-    const { wrap, fill, label } = parts;
-    let timer = null;
-    let pct = 0;
-    let finalized = false;
-    const clamp = (val) => Math.max(0, Math.min(100, Number(val) || 0));
+  // Run progress card (used on Case Creation, Contracts, Transaction Codes and Case Flags).
+  // Driven by real counts from GET /seed/status — no fake animation.
+  function createRunProgressCard(wrap, cfg) {
+    const o = Object.assign({ itemNoun: 'cases', failTitle: 'Failed cases', nameHeader: 'Patient', showCase: true }, cfg || {});
+    if (!wrap) return { reset(){}, update(){}, finish(){}, setTarget(){} };
+    wrap.innerHTML = `
+      <div class="rp-head">
+        <div>
+          <div class="rp-title">Run Progress</div>
+          <div class="muted rp-sub" data-rp="target"></div>
+        </div>
+        <div class="rp-head-right"><div class="rp-label" data-rp="label">Idle</div>${o.onStop ? '<button type="button" class="rp-stop is-hidden" data-rp="stop">Stop run</button>' : ''}</div>
+      </div>
+      <div class="rp-bar"><div class="rp-fill rp-pass" data-rp="barPass"></div><div class="rp-fill rp-fail" data-rp="barFail"></div><div class="rp-fill rp-run" data-rp="barRun"></div></div>
+      <div class="rp-stats">
+        <div class="rp-stat"><span class="rp-num" data-rp="completed">0/0</span><span class="rp-cap">Completed</span></div>
+        <div class="rp-stat pass"><span class="rp-num" data-rp="passed">0</span><span class="rp-cap">Passed</span></div>
+        <div class="rp-stat fail"><span class="rp-num" data-rp="failed">0</span><span class="rp-cap">Failed</span></div>
+        <div class="rp-stat"><span class="rp-num" data-rp="inProgress">0</span><span class="rp-cap">In progress</span></div>
+      </div>
+      <div class="rp-stages" data-rp="stages"></div>
+      <div class="rp-warnings is-hidden" data-rp="warnings"></div>
+      <div class="is-hidden" data-rp="failWrap">
+        <div class="rp-fail-head"><div class="rp-fail-title">${escapeHtml(o.failTitle)}</div>${o.onRetry ? '<button type="button" class="rp-retry" data-rp="retry">Retry failed cases</button>' : ''}</div>
+        <div class="rp-fail-scroll">
+          <table class="rp-fail-table">
+            <thead><tr><th>#</th><th>${escapeHtml(o.nameHeader)}</th>${o.showCase ? '<th>Case</th>' : ''}<th>Failed at</th><th>Error</th></tr></thead>
+            <tbody data-rp="failBody"></tbody>
+          </table>
+        </div>
+      </div>`;
+    const el = (k) => wrap.querySelector(`[data-rp="${k}"]`);
+    const E = { target: el('target'), label: el('label'), barPass: el('barPass'), barFail: el('barFail'), barRun: el('barRun'), completed: el('completed'), passed: el('passed'), failed: el('failed'), inProgress: el('inProgress'), stages: el('stages'), warnings: el('warnings'), failWrap: el('failWrap'), failBody: el('failBody'), retry: el('retry'), stop: el('stop') };
+    if (E.stop && o.onStop) E.stop.addEventListener('click', () => o.onStop(E.stop));
+    if (E.retry && o.onRetry) E.retry.addEventListener('click', () => o.onRetry(E.retry));
     return {
-      show(){ if (wrap) wrap.style.display = ''; },
-      hide(){ if (wrap) wrap.style.display = 'none'; },
-      reset(text){
-        this.stop();
-        finalized = false;
-        this.setPercent(0, text || 'Idle');
+      setTarget(label){ E.target.textContent = label ? `Target: ${label}` : ''; },
+      reset(totalCount, label){
+        setVisibility(wrap, true, 'block');
+        this.setTarget(label);
+        this.update({ total: totalCount || 0, completed: 0, passed: 0, failed: 0, inProgress: 0, stageCounts: {}, failures: [], warnings: [] });
+        E.label.textContent = 'Starting…';
+        if (E.stop) { E.stop.disabled = false; E.stop.textContent = 'Stop run'; E.stop.classList.remove('is-hidden'); }
       },
-      setPercent(value, text){
-        pct = clamp(value);
-        if (fill) fill.style.width = pct + '%';
-        if (!finalized && label) label.textContent = text || (pct === 0 ? 'Idle' : `${pct}%`);
+      update(st){
+        const total = Math.max(1, Number(st.total) || 0);
+        const passed = Number(st.passed) || 0;
+        const failed = Number(st.failed) || 0;
+        const completed = Number(st.completed) || 0;
+        const inProgress = Number(st.inProgress) || 0;
+        const pct = (n) => Math.min(100, (n / total) * 100) + '%';
+        E.barPass.style.width = pct(passed);
+        E.barFail.style.width = pct(failed);
+        E.barRun.style.width = pct(inProgress);
+        E.completed.textContent = `${completed}/${st.total || 0}`;
+        E.passed.textContent = String(passed);
+        E.failed.textContent = String(failed);
+        E.inProgress.textContent = String(inProgress);
+        E.label.textContent = `${Math.round((completed / total) * 100)}% · ${completed} of ${st.total || 0} ${o.itemNoun} done`;
+        const parts = Object.entries(st.stageCounts || {}).map(([k, v]) => `${k}: ${v}`);
+        E.stages.textContent = parts.length ? `Now running — ${parts.join(' · ')}` : '';
+        const warnings = st.warnings || [];
+        setVisibility(E.warnings, warnings.length > 0, 'block');
+        E.warnings.innerHTML = warnings.map(w => `<div>⚠ ${escapeHtml(w)}</div>`).join('');
+        const failures = st.failures || [];
+        setVisibility(E.failWrap, failures.length > 0, 'block');
+        E.failBody.innerHTML = failures.slice().sort((a, b) => a.index - b.index).map(f => `
+          <tr>
+            <td>${escapeHtml(f.index)}</td>
+            <td>${escapeHtml(f.patientName || '')}${f.patientId ? `<div class="muted">ID ${escapeHtml(f.patientId)}</div>` : ''}</td>
+            ${o.showCase ? `<td>${f.caseSummaryId ? escapeHtml(f.caseSummaryId) : '—'}</td>` : ''}
+            <td>${escapeHtml(f.stage || '')}</td>
+            <td class="err">${escapeHtml(f.error || '')}</td>
+          </tr>`).join('');
       },
-      animate(){
-        this.stop();
-        let v = 0;
-        timer = setInterval(() => {
-          v = (v + 7) % 100;
-          this.setPercent(v, 'Running...');
-        }, 250);
-      },
-      stop(){
-        if (timer) clearInterval(timer);
-        timer = null;
-      },
-      setStatus(result, pctOverride){
-        if (!label) return;
-        const effective = clamp(typeof pctOverride === 'number' ? pctOverride : pct);
-        if (result === 'pass') {
-          finalized = true;
-          label.textContent = `${effective}% · Successful`;
-        } else if (result === 'fail') {
-          finalized = true;
-          label.textContent = `${effective}% · Failed`;
-        } else {
-          finalized = false;
-          label.textContent = `${effective}%`;
-        }
-      },
-      getPercent(){ return pct; }
+      finish(st, errorText){
+        this.update(st);
+        E.stages.textContent = '';
+        E.barRun.style.width = '0%';
+        if (E.stop) E.stop.classList.add('is-hidden');
+        if (st && st.status === 'stopped') E.label.textContent = `Stopped · ${st.passed || 0} passed · ${st.failed || 0} failed · ${st.stopped || 0} not run`;
+        else if (errorText) E.label.textContent = `Run failed · ${st.passed || 0} passed · ${st.failed || 0} failed`;
+        else if (!st.failed) E.label.textContent = `Completed · all ${st.passed || 0} passed`;
+        else E.label.textContent = `Completed · ${st.passed || 0} passed · ${st.failed || 0} failed`;
+      }
     };
   }
-
-  const progressControllers = {
-    manual: createProgressController({ wrap: runProgressWrap, fill: runProgressFill, label: runProgressLabel }),
-    auto: createProgressController({ wrap: autoRunProgressWrap, fill: autoRunProgressFill, label: autoRunProgressLabel })
-  };
 
   let token = null;
   // cached option data for search filtering
@@ -215,6 +444,16 @@
   let _cachedPeriods = null;
   let _cachedBatches = null;
   let _cachedInsurances = null;
+  let _cachedGeneralLedgerAccounts = null;
+  function escapeHtml(str){
+    return String(str == null ? '' : str).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  }
+
+  const runProgress = createRunProgressCard(document.getElementById('runProgressWrap'), { itemNoun: 'cases', onRetry: (btn) => retryFailedCases(btn), onStop: (btn) => stopRun(btn) });
+  const contractsProgress = createRunProgressCard(document.getElementById('contractsProgress'), { itemNoun: 'contracts', failTitle: 'Failed contracts', nameHeader: 'Contract', showCase: false });
+  const transactionsProgress = createRunProgressCard(document.getElementById('transactionsProgress'), { itemNoun: 'transaction codes', failTitle: 'Failed transaction codes', nameHeader: 'Transaction code', showCase: false });
+  const caseFlagsProgress = createRunProgressCard(document.getElementById('caseFlagsProgress'), { itemNoun: 'case flags', failTitle: 'Failed case flags', nameHeader: 'Case flag', showCase: false });
+
   function renderTable(){
     if (!logTableBody) return;
     const q = (logFilter && logFilter.value ? logFilter.value.toLowerCase() : '').trim();
@@ -227,8 +466,8 @@
       tr.innerHTML = `
         <td style=\"padding:6px 8px;color:#cbd5e1;white-space:nowrap\">${r.time}</td>
         <td style=\"padding:6px 8px;color:#a5b4fc;white-space:nowrap\">${r.method}</td>
-        <td style=\"padding:6px 8px;color:#e6eef8;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\" title=\"${r.url}\">${r.url}</td>
-        <td style=\"padding:6px 8px;color:${statusColor};white-space:nowrap\">${r.status}</td>
+        <td style=\"padding:6px 8px;color:#e6eef8;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\" title=\"${escapeHtml(r.url)}\">${escapeHtml(r.url)}${r.error ? `<div class=\"log-err\">${escapeHtml(String(r.error).slice(0, 600))}</div>` : ''}</td>
+        <td style=\"padding:6px 8px;color:${statusColor};white-space:nowrap\" title=\"${escapeHtml(r.error || '')}\">${r.status}</td>
         <td style=\"padding:6px 8px;text-align:right;color:#cbd5e1;white-space:nowrap\">${r.duration}</td>
       `;
       logTableBody.appendChild(tr);
@@ -276,199 +515,194 @@
     if (selectEl.options && selectEl.options.length) selectEl.selectedIndex = 0;
   }
 
-  // Polling helper: when server returns a runId, poll /seed/status?runId=... for incremental logs
-  async function pollRunStatus(runId, opts = {}) {
-    const intervalMs = opts.intervalMs || 1000;
-    const maxPolls = opts.maxPolls || 300; // 5 minutes default
-    let polls = 0;
-    let finished = false;
-    let lastCount = 0;
-    const progressCtrl = opts.progressCtrl;
-    const totalCount = Number(opts.totalCount) || 1;
-    while (!finished && polls < maxPolls) {
-      polls += 1;
+  function pushApiLogs(logs){
+    if (!Array.isArray(logs) || !logs.length) return;
+    // logs arrive oldest-first; the table shows newest on top
+    logs.forEach(l => {
       try {
-        const q = '/seed/status?runId=' + encodeURIComponent(runId);
-        const res = await fetch(q, { method: 'GET', headers: { 'token': token || '' } });
-        let j2 = null;
-        try { j2 = await res.json(); } catch (e) { j2 = null; }
-        if (!j2) {
-          await new Promise(r => setTimeout(r, intervalMs));
-          continue;
-        }
-        // merge any new logs
-        try {
-          if (Array.isArray(j2.logs) && j2.logs.length) {
-            // assume server returns logs in chronological order; add newest to front
-            const newLogs = j2.logs.slice(lastCount);
-            if (newLogs.length) {
-              // insert each new log at front so recent entries show on top (consistent with existing UI)
-              for (let i = newLogs.length - 1; i >= 0; i--) {
-                const l = newLogs[i];
-                const when = formatTime(l.startTime || l.timestamp);
-                const status = l.status || (l.error ? 'error' : 'unknown');
-                const dur = Number(l.durationMs || 0);
-                const dsec = (dur/1000).toFixed(2) + 's';
-                pushLogEntry({ time: when, method: l.method || 'GET', url: l.url || '', status, duration: dsec, error: l.error });
-              }
-              renderTable();
-            }
-            lastCount = j2.logs.length;
-          }
-        } catch (e) { /* ignore merge errors */ }
-
-        // update percent if provided
-        try {
-          if (progressCtrl && typeof j2.completedCount === 'number') {
-            const done = Number(j2.completedCount || 0);
-            const pct = Math.round(Math.min(100, (done / Math.max(1, totalCount)) * 100));
-            progressCtrl.setPercent(pct, `${pct}%`);
-          } else if (progressCtrl && typeof j2.percent === 'number') {
-            progressCtrl.setPercent(j2.percent, `${Math.round(j2.percent)}%`);
-          }
-        } catch (e) {}
-
-        // check finished
-        if (j2.finished || j2.ok || j2.status === 'finished' || j2.completed) {
-          finished = true;
-          // return final combined object (prefer j2 but include runId)
-          return Object.assign({}, j2, { runId });
-        }
-      } catch (e) {
-        // ignore transient network errors and retry
-      }
-      await new Promise(r => setTimeout(r, intervalMs));
-    }
-    // timed out; return empty object with runId
-    return { runId, ok: false, finished: false };
+        const when = formatTime(l.startTime || l.timestamp);
+        const status = l.status || (l.error ? 'error' : 'unknown');
+        const dsec = (Number(l.durationMs || 0) / 1000).toFixed(2) + 's';
+        pushLogEntry({ time: when, method: l.method || '-', url: l.url || '', status, duration: dsec, error: l.error });
+      } catch (e) { /* ignore per-log parse error */ }
+    });
+    renderTable();
   }
 
-  async function executeSeedRun({ payload, progressCtrl, totalCount }) {
-    const ctrl = progressCtrl || progressControllers.manual;
+  // Poll GET /seed/status until the run finishes, streaming logs and case counts into the UI
+  // 198940 ms -> "00:03:18"
+  function formatElapsed(ms) {
+    const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(Math.floor(total / 3600))}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+  }
+  async function pollRunStatus(runId, totalCount, card) {
+    const progressCard = card || runProgress;
+    let logsFrom = 0;
+    let consecutiveErrors = 0;
+    while (true) {
+      let st = null;
+      try {
+        const res = await fetch('/seed/status?runId=' + encodeURIComponent(runId) + '&logsFrom=' + logsFrom, { headers: { 'token': token || '' } });
+        st = await res.json();
+        consecutiveErrors = 0;
+      } catch (e) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 10) throw new Error('Lost connection to the seeder server while the run was in progress.');
+      }
+      if (st) {
+        if (st.ok === false && st.error && !st.runId) throw new Error(st.error);
+        pushApiLogs(st.logs);
+        if (typeof st.logsTotal === 'number') logsFrom = st.logsTotal;
+        if (elapsedEl && typeof st.elapsedMs === 'number') elapsedEl.textContent = `Total: ${formatElapsed(st.elapsedMs)}`;
+        if (st.finished) return st;
+        progressCard.update(Object.assign({ total: totalCount }, st));
+      }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+
+  // Shows a rotating spinner on the Run buttons (and disables them) while a seed run is in flight
+  let lastSeedPayload = null;
+  async function executeSeedRun({ payload, totalCount, isRetry }) {
+    if (!isRetry) lastSeedPayload = JSON.parse(JSON.stringify(payload));
+    const buttons = [runBtn, autoRunBtn].filter(Boolean);
+    buttons.forEach((b) => { b.classList.add('is-loading'); b.disabled = true; });
     const targetTotal = Number(totalCount) || Number(payload?.opts?.count) || 1;
     try { if (logoEl) logoEl.classList.add('running'); } catch (e) {}
-    try { if (elapsedEl) elapsedEl.textContent = 'Total: 0.00s'; } catch (e) {}
-    if (ctrl) {
-      ctrl.show();
-      ctrl.reset('Starting...');
-    }
-    log('Sending seed request: ' + JSON.stringify(payload));
-    if (ctrl) ctrl.animate();
-    let j = null;
+    try { if (elapsedEl) elapsedEl.textContent = 'Total: ' + formatElapsed(0); } catch (e) {}
+    runProgress.reset(targetTotal, '');
     try {
-      const res = await fetch('/seed', { method: 'POST', headers: {'Content-Type':'application/json','token': token || ''}, body: JSON.stringify(payload) });
-      try { j = await res.json(); } catch (e) { j = { ok: false, error: 'invalid-json' }; }
-    } catch (e) {
-      j = { ok: false, error: String(e) };
-    }
-    if (ctrl) ctrl.stop();
-    try { if (logoEl) logoEl.classList.remove('running'); } catch (e) {}
-    log('Seed response: ' + JSON.stringify(j));
-    let finalResp = j;
-    try {
-      if (j && j.runId) {
-        const polled = await pollRunStatus(j.runId, { intervalMs: 800, maxPolls: 900, progressCtrl: ctrl, totalCount: targetTotal });
-        if (polled && typeof polled === 'object') {
-          finalResp = Object.assign({}, j, polled);
-        }
+      log('Sending seed request: ' + JSON.stringify(Object.assign({}, payload, { opts: Object.assign({}, payload.opts, { password: payload.opts && payload.opts.password ? '***' : undefined }) })));
+      let start = null;
+      try {
+        const res = await fetch('/seed', { method: 'POST', headers: {'Content-Type':'application/json','token': token || ''}, body: JSON.stringify(payload) });
+        try { start = await res.json(); } catch (e) { start = { ok: false, error: `Server returned HTTP ${res.status} with an invalid response` }; }
+      } catch (e) {
+        start = { ok: false, error: 'Could not reach the seeder server: ' + (e && e.message ? e.message : String(e)) };
       }
-            if (sup.periods && Array.isArray(sup.periods) && periodSelect) {
-              try {
-                periodSelect.innerHTML = sup.periods.map(p => `<option value="${p.id ?? p.periodId ?? p.value}">${p.name ?? p.label ?? JSON.stringify(p)}</option>`).join('');
-                if (periodSelect.options && periodSelect.options.length) periodSelect.selectedIndex = 0;
-              } catch (e) { /* ignore */ }
-            }
-            if (sup.batches && Array.isArray(sup.batches) && batchSelect) {
-              try {
-                batchSelect.innerHTML = sup.batches.map(b => `<option value="${b.id ?? b.batchId ?? b.value}">${b.name ?? b.label ?? JSON.stringify(b)}</option>`).join('');
-                if (batchSelect.options && batchSelect.options.length) batchSelect.selectedIndex = 0;
-              } catch (e) { /* ignore */ }
-            }
-    } catch (e) {
-      // ignore polling errors and fall back to original response
-    }
-
-    try {
-      if (elapsedEl && finalResp) {
-        if (typeof finalResp.runElapsedMs === 'number') {
-          const s = (finalResp.runElapsedMs/1000).toFixed(2);
-          elapsedEl.textContent = `Total: ${s}s`;
-        } else if (Array.isArray(finalResp.logs) && finalResp.logs.length) {
-          let sumMs = 0;
-          let minStart = Number.MAX_SAFE_INTEGER;
-          let maxEnd = 0;
-          finalResp.logs.forEach(it => {
-            const d = Number(it.durationMs) || 0;
-            sumMs += d;
-            const ts = it.timestamp ? Date.parse(it.timestamp) : NaN;
-            if (!Number.isNaN(ts)) {
-              minStart = Math.min(minStart, ts);
-              maxEnd = Math.max(maxEnd, ts + d);
-            }
-          });
-          const wallMs = (minStart === Number.MAX_SAFE_INTEGER) ? sumMs : Math.max(0, maxEnd - minStart);
-          const wallS = (wallMs / 1000).toFixed(2);
-          const sumS = (sumMs / 1000).toFixed(2);
-          elapsedEl.textContent = `Wall: ${wallS}s · Sum: ${sumS}s`;
-        }
-      }
-    } catch (e) { log('elapsed calc error'); }
-
-    try {
-      if (finalResp && Array.isArray(finalResp.logs)) {
-        log('--- API Call Logs ---');
-        finalResp.logs.forEach(l => {
-          try {
-            const when = formatTime(l.startTime || l.timestamp);
-            const status = l.status || (l.error ? 'error' : 'unknown');
-            const dur = Number(l.durationMs || 0);
-            const dsec = (dur/1000).toFixed(2)+'s';
-            pushLogEntry({ time: when, method: l.method, url: l.url, status, duration: dsec, error: l.error });
-          } catch (e) { /* ignore per-log parse error */ }
-        });
-        let failureCount = 0;
-        try {
-          const total = targetTotal || (finalResp.logs.length || 1);
-          failureCount = (finalResp.logs || []).reduce((acc, it) => {
-            try {
-              const st = it.status || (it.error ? 'error' : undefined);
-              if (st === undefined || st === null) return acc;
-              if (typeof st === 'number') return acc + (st >= 400 ? 1 : 0);
-              const s = String(st).toLowerCase().trim();
-              if (s === 'error') return acc + 1;
-              if (/^\d+$/.test(s)) return acc + (Number(s) >= 400 ? 1 : 0);
-              if (s.startsWith('4') || s.startsWith('5')) return acc + 1;
-              return acc;
-            } catch (e) { return acc; }
-          }, 0);
-          const done = (finalResp._completedCount != null) ? Number(finalResp._completedCount) : (finalResp.logs.length || 0);
-          const pct = Math.round(Math.min(100, (done / Math.max(1,total)) * 100));
-          if (ctrl) ctrl.setPercent(pct, `${pct}%`);
-        } catch (e) { /* ignore progress calc error */ }
+      if (!start || !start.ok || !start.runId) {
+        // An older server build answers POST /seed with the whole result and no runId
+        const staleServer = start && start.ok && !start.runId && (start.result || start.message);
+        const msg = (start && start.error)
+          || (staleServer ? 'The seeder server is running an older build than this page. Stop it and start it again (npm start), then reload this page.' : 'Seed run could not be started.');
+        runProgress.finish({ total: targetTotal, completed: 0, passed: 0, failed: 0, warnings: [] }, msg);
+        pushLogEntry({ time: formatTime(new Date().toISOString()), method: '-', url: 'Seed run', status: 'error', duration: '', error: msg });
         renderTable();
-        if (ctrl) {
-          if (failureCount > 0) {
-            ctrl.setPercent(100, 'Completed');
-            ctrl.setStatus('fail', ctrl.getPercent());
-          } else if (finalResp && finalResp.ok) {
-            ctrl.setPercent(100, 'Completed');
-            ctrl.setStatus('pass', 100);
-          } else {
-            ctrl.setPercent(100, 'Completed');
-            ctrl.setStatus('fail', 100);
-          }
-        }
-      } else if (ctrl) {
-        if (finalResp && finalResp.ok) {
-          ctrl.setPercent(100, 'Completed');
-          ctrl.setStatus('pass', 100);
-        } else {
-          ctrl.setPercent(100, 'Completed');
-          ctrl.setStatus('fail', 100);
-        }
+        showToast('error', msg);
+        return start;
       }
+      if (start.targetTracker) runProgress.setTarget(start.targetTracker);
+      const st = await pollRunStatus(start.runId, start.total || targetTotal, runProgress);
+      const final = st.final || {};
+      const errText = st.error || final.error;
+      runProgress.finish(st, errText);
+      if (errText) {
+        pushLogEntry({ time: formatTime(new Date().toISOString()), method: '-', url: 'Seed run', status: 'error', duration: '', error: errText });
+        renderTable();
+      }
+      notifySeedResult(st);
+      log('Seed run finished: ' + JSON.stringify({ runId: st.runId, total: st.total, passed: st.passed, failed: st.failed, error: errText }));
+      return st;
     } catch (e) {
-      if (ctrl) ctrl.setStatus('fail', ctrl.getPercent());
+      const msg = 'Run failed: ' + (e && e.message ? e.message : String(e));
+      runProgress.finish({ total: targetTotal, completed: 0, passed: 0, failed: 0 }, msg);
+      showToast('error', msg);
+    } finally {
+      try { if (logoEl) logoEl.classList.remove('running'); } catch (e) {}
+      buttons.forEach((b) => { b.classList.remove('is-loading'); b.disabled = false; });
+    }
+  }
+
+  // Stop button: no new cases start, in-flight cases end at their next API call
+  async function stopRun(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Stopping…'; }
+    try {
+      const res = await fetch('/seed/stop', { method: 'POST', headers: { 'Content-Type': 'application/json', 'token': token || '' }, body: '{}' });
+      const j = await res.json().catch(() => ({}));
+      if (!j || j.ok === false) throw new Error((j && j.error) || 'Stop failed');
+    } catch (e) {
+      showToast('error', 'Could not stop the run: ' + (e && e.message ? e.message : String(e)));
+      if (btn) { btn.disabled = false; btn.textContent = 'Stop run'; }
+    }
+  }
+
+  // Retry: creates as many NEW cases as failed, in rounds, until they all pass (max 4 rounds).
+  // Retries run at low concurrency because the SIS environment drops connections under heavy parallel load.
+  let retrying = false;
+  async function retryFailedCases(btn) {
+    if (retrying || !lastSeedPayload) return;
+    const shown = document.querySelectorAll('#runProgressWrap [data-rp="failBody"] tr').length;
+    let remaining = shown;
+    if (!remaining) return;
+    const originalTotal = remaining;
+    retrying = true;
+    if (btn) { btn.disabled = true; btn.classList.add('is-loading'); }
+    const roundConcurrency = [2, 2, 1, 1];
+    let recovered = 0;
+    try {
+      for (let round = 1; round <= roundConcurrency.length && remaining > 0; round += 1) {
+        const payload = JSON.parse(JSON.stringify(lastSeedPayload));
+        payload.opts.count = remaining;
+        payload.opts.concurrency = Math.min(roundConcurrency[round - 1], remaining);
+        if (payload.opts.suffix) payload.opts.suffix = String(payload.opts.suffix) + 'r' + round + Date.now().toString(36).slice(-3);
+        showToast('success', `Retry round ${round}: creating ${remaining} case${remaining === 1 ? '' : 's'}…`, 4000);
+        const st = await executeSeedRun({ payload, totalCount: remaining, isRetry: true });
+        if (!st || st.status === 'stopped' || st.error || (st.final && st.final.error) || typeof st.passed !== 'number') break;
+        recovered += st.passed;
+        remaining = Number(st.failed) || 0;
+      }
+      if (remaining === 0) showToast('success', `Retry complete: all ${originalTotal} failed case${originalTotal === 1 ? ' was' : 's were'} created successfully.`);
+      else showToast('error', `Retry finished: ${recovered} of ${originalTotal} recovered, ${remaining} still failing. Click "Retry failed cases" again or lower Concurrency.`);
+    } finally {
+      retrying = false;
+      if (btn) { btn.disabled = false; btn.classList.remove('is-loading'); }
+    }
+  }
+
+  // Toast notifications -------------------------------------------------
+  function showToast(type, message, ms) {
+    try {
+      const host = document.getElementById('toastHost');
+      if (!host) return;
+      const t = document.createElement('div');
+      t.className = 'toast toast-' + type;
+      t.setAttribute('role', 'status');
+      const msg = document.createElement('span');
+      msg.textContent = message;
+      const x = document.createElement('button');
+      x.className = 'toast-close';
+      x.setAttribute('aria-label', 'Dismiss');
+      x.textContent = '×';
+      const close = () => { try { t.remove(); } catch (e) {} };
+      x.addEventListener('click', close);
+      t.appendChild(msg);
+      t.appendChild(x);
+      host.appendChild(t);
+      setTimeout(close, ms || (type === 'error' ? 10000 : 6000));
+    } catch (e) {}
+  }
+
+  // Summarise a finished run into a toast
+  function notifySeedResult(st) {
+    if (!st) { showToast('error', 'Run failed: no response from server.'); return; }
+    const passed = Number(st.passed) || 0;
+    const failed = Number(st.failed) || 0;
+    const total = Number(st.total) || (passed + failed);
+    const errText = st.error || (st.final && st.final.error);
+    const firstFailure = Array.isArray(st.failures) && st.failures.length ? st.failures[0] : null;
+    const where = st.targetTracker ? ` (${st.targetTracker})` : '';
+    if (st.status === 'stopped') {
+      showToast('success', `Run stopped: ${passed} passed, ${failed} failed, ${Number(st.stopped) || 0} not run.`);
+      return;
+    }
+    if (errText) {
+      showToast('error', `Run failed: ${errText}${passed ? ` — ${passed} case${passed === 1 ? '' : 's'} passed before the error.` : ''}`);
+    } else if (failed === 0) {
+      showToast('success', `${passed} of ${total} case${total === 1 ? '' : 's'} passed${where}.`);
+    } else {
+      const firstMsg = firstFailure ? ` First error (case #${firstFailure.index}): ${firstFailure.error}` : '';
+      showToast('error', `${passed} passed, ${failed} failed of ${total}. See "Failed cases" for details.${firstMsg}`);
     }
   }
 
@@ -792,8 +1026,8 @@
     try {
       const sel = document.querySelector('input[name="periodBatch"]:checked');
       const showSelects = sel && sel.value === 'select';
-      if (periodSelectWrap) periodSelectWrap.style.display = showSelects ? '' : 'none';
-      if (batchSelectWrap) batchSelectWrap.style.display = showSelects ? '' : 'none';
+      setVisibility(periodSelectWrap, showSelects, 'block');
+      setVisibility(batchSelectWrap, showSelects, 'block');
     } catch (e) { /* ignore */ }
   }
   // attach listeners to radio buttons
@@ -808,10 +1042,10 @@
       const sel = document.querySelector('input[name="insuranceType"]:checked');
       // show/hide create-priority UI when insuranceType is 'create'
       const isCreate = sel && sel.value === 'create';
-      if (insuranceCreatePriorityWrap) insuranceCreatePriorityWrap.style.display = isCreate ? '' : 'none';
+      setVisibility(insuranceCreatePriorityWrap, isCreate, 'block');
       // keep insuranceSelectWrap hidden by default (mapping via select not used)
       const showSelect = false;
-      if (insuranceSelectWrap) insuranceSelectWrap.style.display = showSelect ? '' : 'none';
+      setVisibility(insuranceSelectWrap, showSelect, 'block');
     } catch (e) { /* ignore */ }
   }
   try { if (insuranceTypeCreate) insuranceTypeCreate.addEventListener('change', updateInsuranceVisibility); } catch (e) {}
@@ -841,65 +1075,9 @@
   if (logFilter) logFilter.addEventListener('input', renderTable);
   if (logClearBtn) logClearBtn.addEventListener('click', () => { logBuffer.splice(0, logBuffer.length); renderTable(); });
 
-  loginBtn.addEventListener('click', async () => {
-    // Clear previous logs on each login attempt
-    logBuffer.splice(0, logBuffer.length);
-    renderTable();
-    const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: username.value, password: password.value, facilityId: Number(facilityId.value), apiUrl: apiUrl.value }) });
-    const j = await res.json();
-    if (j && j.ok && j.token) {
-      token = j.token;
-      // Auto-collapse body, keep header visible
-      try {
-        if (loginCardBody) {
-          loginCardBody.style.display = 'none';
-          if (loginCollapseIcon) loginCollapseIcon.style.transform = 'rotate(-90deg)';
-          if (loginCollapseLabel) loginCollapseLabel.textContent = 'Expand';
-          if (loginCollapseBtn) loginCollapseBtn.setAttribute('aria-expanded','false');
-          if (loginCard) loginCard.classList.add('collapsed');
-        }
-      } catch (e) {}
-      // Logged in — keep UI clean, skip noisy logs
-      try { document.getElementById('seedCard').style.display = ''; } catch (e) {}
-      try { document.getElementById('supportCard').style.display = ''; } catch (e) {}
-      // populate selects from returned support data if present
-      try {
-        if (j.rooms && Array.isArray(j.rooms) && roomSelect) {
-          _cachedRooms = j.rooms.slice();
-          roomSelect._originalOptions = j.rooms.slice();
-          roomSelect.innerHTML = j.rooms.map(r => {
-            const value = r.roomId ?? r.RoomId ?? r.roomID ?? r.id ?? '';
-            const label = r.name ?? r.roomName ?? r.RoomName ?? r.displayName ?? JSON.stringify(r);
-            return `<option value="${value}">${label}</option>`;
-          }).join('');
-          // select first available
-          if (roomSelect.options && roomSelect.options.length) roomSelect.selectedIndex = 0;
-            try { if (roomSelect && roomSelect._custom && typeof roomSelect._custom.refresh === 'function') roomSelect._custom.refresh(); } catch (e) {}
-        }
-        if (j.appointmentTypes && Array.isArray(j.appointmentTypes) && apptTypeSelect) {
-          _cachedAppts = j.appointmentTypes.slice();
-          apptTypeSelect._originalOptions = j.appointmentTypes.slice();
-          apptTypeSelect.innerHTML = j.appointmentTypes.map(a => {
-            const value = a.appointmentTypeId ?? a.AppointmentTypeId ?? a.appointmentTypeID ?? a.id ?? '';
-            const label = a.appointment_Type_Desc ?? a.appTypeDesc ?? a.description ?? a.name ?? JSON.stringify(a);
-            return `<option value="${value}">${label}</option>`;
-          }).join('');
-          if (apptTypeSelect.options && apptTypeSelect.options.length) apptTypeSelect.selectedIndex = 0;
-            try { if (apptTypeSelect && apptTypeSelect._custom && typeof apptTypeSelect._custom.refresh === 'function') apptTypeSelect._custom.refresh(); } catch (e) {}
-        }
-        if (j.physicians && Array.isArray(j.physicians) && physicianSelect) {
-          _cachedPhysicians = j.physicians.slice();
-          physicianSelect._originalOptions = j.physicians.slice();
-          physicianSelect.innerHTML = j.physicians.map(p => {
-            const value = p.personId ?? p.PersonId ?? p.id ?? '';
-            const computedName = `${p.firstName || ''} ${p.lastName || ''}`.trim();
-            const label = (p.fullName ?? p.FullName ?? p.name ?? computedName) || JSON.stringify(p);
-            return `<option value="${value}">${label}</option>`;
-          }).join('');
-          if (physicianSelect.options && physicianSelect.options.length) physicianSelect.selectedIndex = 0;
-            try { if (physicianSelect && physicianSelect._custom && typeof physicianSelect._custom.refresh === 'function') physicianSelect._custom.refresh(); } catch (e) {}
-        }
-      } catch (e) { log('populate selects error'); }
+  // Load rooms, appointment types, physicians, CPTs, periods/batches, insurances, GL accounts and
+  // case flag colors for the current login location (called after login and after changing location)
+  async function loadSupportData() {
       // Immediately fetch support data after login and populate dropdowns
       try {
         const body = { apiUrl: apiUrl.value, facilityId: Number(facilityId.value) };
@@ -993,6 +1171,32 @@
                 try { if (insuranceSelect && insuranceSelect._custom && typeof insuranceSelect._custom.refresh === 'function') insuranceSelect._custom.refresh(); } catch (e) {}
               }
             } catch (e) { /* ignore insurance populate errors */ }
+            // populate general ledger accounts for Transaction Codes To Debit/To Credit dropdowns
+            try {
+              const rawGla = Array.isArray(sup.generalLedgerAccounts)
+                ? sup.generalLedgerAccounts
+                : (sup.generalLedgerAccounts && Array.isArray(sup.generalLedgerAccounts.result) ? sup.generalLedgerAccounts.result
+                : (sup.generalLedgerAccounts && Array.isArray(sup.generalLedgerAccounts.data) ? sup.generalLedgerAccounts.data
+                : (sup.generalLedgerAccounts && Array.isArray(sup.generalLedgerAccounts.items) ? sup.generalLedgerAccounts.items : null)));
+              if (Array.isArray(rawGla)) {
+                _cachedGeneralLedgerAccounts = rawGla.slice();
+                const glaOptions = '<option value="">Select...</option>' + rawGla.map(gla => {
+                  const val = gla.generalLedgerAccountId ?? gla.glAccountId ?? gla.glAccountID ?? gla.id ?? gla.value ?? '';
+                  const number = gla.accountNumber ?? gla.AccountNumber ?? gla.glAccountNumber ?? gla.number ?? '';
+                  const name = gla.accountName ?? gla.AccountName ?? gla.generalLedgerAccountName ?? gla.name ?? '';
+                  const label = [number, name].filter(Boolean).join('; ') || JSON.stringify(gla);
+                  return `<option value="${val}">${label}</option>`;
+                }).join('');
+                if (transactionCodeToDebit) transactionCodeToDebit.innerHTML = glaOptions;
+                if (transactionCodeToCredit) transactionCodeToCredit.innerHTML = glaOptions;
+              }
+            } catch (e) { /* ignore general ledger accounts populate errors */ }
+            try {
+              if (caseFlagColor && Array.isArray(sup.caseFlagColors) && sup.caseFlagColors.length) {
+                caseFlagColor.innerHTML = sup.caseFlagColors.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
+                caseFlagColor.selectedIndex = 0;
+              }
+            } catch (e) { /* ignore case flag colors populate errors */ }
           } catch (e) { /* ignore populate support selects error */ }
           try {
             if (sup && Array.isArray(sup.logs)) {
@@ -1010,6 +1214,128 @@
           } catch (e) { /* ignore render support logs error */ }
         }
       } catch (e) { /* ignore support data fetch errors in UI log */ }
+  }
+
+  // Header: current login location + "Change Login Location" dropdown
+  const orgSwitcher = $('orgSwitcher');
+  const orgSelect = $('orgSelect');
+  let currentOrgId = null;
+  let knownOrgs = [];
+  function renderOrgHeader(orgId, orgName, isAnes, organizations) {
+    currentOrgId = Number(orgId) || null;
+    if (Array.isArray(organizations) && organizations.length) knownOrgs = organizations;
+    organizations = knownOrgs;
+    if (!orgSwitcher) return;
+    setVisibility(orgSwitcher, true, 'flex');
+    if (!orgSelect) return;
+    // The dropdown itself shows the logged-in organization; the list is grouped by org type
+    const list = Array.isArray(organizations) ? organizations.slice() : [];
+    if (currentOrgId && !list.some(o => o.id === currentOrgId)) {
+      list.push({ id: currentOrgId, name: orgName || `Org ${currentOrgId}`, entityTypeLabel: isAnes ? 'Anesthesia Billing' : 'Clinical' });
+    }
+    const groups = {};
+    list.forEach(o => { const g = o.entityTypeLabel || 'Other'; (groups[g] = groups[g] || []).push(o); });
+    const order = Object.keys(groups).sort((a, b) => (a === 'Anesthesia Billing' ? -1 : b === 'Anesthesia Billing' ? 1 : a.localeCompare(b)));
+    orgSelect.innerHTML = order.map(g => `<optgroup label="${escapeHtml(g)}">` + groups[g].map(o =>
+      `<option value="${o.id}">${escapeHtml(o.name)}</option>`
+    ).join('') + '</optgroup>').join('');
+    orgSelect.value = currentOrgId ? String(currentOrgId) : '';
+    // only the logged-in org carries its type, e.g. "Anes_Bill011 (Anesthesia Billing)"
+    const current = orgSelect.selectedOptions && orgSelect.selectedOptions[0];
+    if (current) {
+      const org = list.find(o => o.id === currentOrgId);
+      current.textContent = `${org ? org.name : (orgName || `Org ${orgId}`)} (${isAnes ? 'Anesthesia Billing' : 'Clinical'})`;
+    }
+    const typeLabel = isAnes ? 'Anesthesia Billing' : 'Clinical';
+    orgSelect.title = `${orgName || `Org ${orgId}`} — ${typeLabel} (${orgId}). Choose another organization to change the login location.`;
+  }
+  if (orgSelect) {
+    orgSelect.addEventListener('change', async () => {
+      const newId = Number(orgSelect.value);
+      if (!newId || newId === currentOrgId) { orgSelect.value = currentOrgId ? String(currentOrgId) : ''; return; }
+      const label = orgSelect.selectedOptions && orgSelect.selectedOptions[0] ? orgSelect.selectedOptions[0].textContent : String(newId);
+      orgSelect.disabled = true;
+      try {
+        const res = await fetch('/change-org', { method: 'POST', headers: { 'Content-Type': 'application/json', 'token': token || '' }, body: JSON.stringify({ orgId: newId, apiUrl: apiUrl.value }) });
+        const j = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+        if (!j.ok) { showToast('error', j.error || 'Could not change login location'); return; }
+        if (facilityId) facilityId.value = String(j.orgId);
+        renderOrgHeader(j.orgId, j.orgName || label, !!j.isAnesthesiaBilling);
+        try { applyOrgTrackers(!!j.isAnesthesiaBilling); } catch (e) {}
+        await loadSupportData();
+        showToast('success', `Login location changed to ${j.orgName || label}${j.isAnesthesiaBilling ? ' (Anesthesia Billing)' : ''}.`);
+      } catch (e) {
+        showToast('error', 'Could not change login location: ' + (e && e.message ? e.message : String(e)));
+      } finally {
+        orgSelect.disabled = false;
+        // show the org the session is bound to (the new one on success, the previous one on failure)
+        orgSelect.value = currentOrgId ? String(currentOrgId) : '';
+      }
+    });
+  }
+
+  async function doLogin() {
+    // Clear previous logs on each login attempt
+    logBuffer.splice(0, logBuffer.length);
+    renderTable();
+    let j;
+    try {
+      const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: username.value, password: password.value, facilityId: Number(facilityId.value), apiUrl: apiUrl.value, orgType: ($('orgType') || {}).value || '' }) });
+      j = await res.json();
+    } catch (e) {
+      j = { ok: false, error: 'could not reach the seeder server (' + (e && e.message ? e.message : String(e)) + ')' };
+    }
+    if (j && j.ok && j.token) {
+      token = j.token;
+      isAuthenticated = true;
+      try { applyOrgTrackers(!!j.isAnesthesiaBilling); } catch (e) {}
+      try { renderOrgHeader(j.orgId || Number(facilityId.value), j.orgName, !!j.isAnesthesiaBilling, j.organizations || []); } catch (e) {}
+      if (logoutBtn) { logoutBtn.classList.remove('is-hidden'); }
+      // Logged in — keep UI clean, skip noisy logs
+      setVisibility(authView, false, 'block');
+      setVisibility(appShell, true, 'flex');
+      setActiveView('caseCreation');
+      setVisibility(seedCard, true, 'block');
+      setVisibility(supportCard, true, 'block');
+      // populate selects from returned support data if present
+      try {
+        if (j.rooms && Array.isArray(j.rooms) && roomSelect) {
+          _cachedRooms = j.rooms.slice();
+          roomSelect._originalOptions = j.rooms.slice();
+          roomSelect.innerHTML = j.rooms.map(r => {
+            const value = r.roomId ?? r.RoomId ?? r.roomID ?? r.id ?? '';
+            const label = r.name ?? r.roomName ?? r.RoomName ?? r.displayName ?? JSON.stringify(r);
+            return `<option value="${value}">${label}</option>`;
+          }).join('');
+          // select first available
+          if (roomSelect.options && roomSelect.options.length) roomSelect.selectedIndex = 0;
+            try { if (roomSelect && roomSelect._custom && typeof roomSelect._custom.refresh === 'function') roomSelect._custom.refresh(); } catch (e) {}
+        }
+        if (j.appointmentTypes && Array.isArray(j.appointmentTypes) && apptTypeSelect) {
+          _cachedAppts = j.appointmentTypes.slice();
+          apptTypeSelect._originalOptions = j.appointmentTypes.slice();
+          apptTypeSelect.innerHTML = j.appointmentTypes.map(a => {
+            const value = a.appointmentTypeId ?? a.AppointmentTypeId ?? a.appointmentTypeID ?? a.id ?? '';
+            const label = a.appointment_Type_Desc ?? a.appTypeDesc ?? a.description ?? a.name ?? JSON.stringify(a);
+            return `<option value="${value}">${label}</option>`;
+          }).join('');
+          if (apptTypeSelect.options && apptTypeSelect.options.length) apptTypeSelect.selectedIndex = 0;
+            try { if (apptTypeSelect && apptTypeSelect._custom && typeof apptTypeSelect._custom.refresh === 'function') apptTypeSelect._custom.refresh(); } catch (e) {}
+        }
+        if (j.physicians && Array.isArray(j.physicians) && physicianSelect) {
+          _cachedPhysicians = j.physicians.slice();
+          physicianSelect._originalOptions = j.physicians.slice();
+          physicianSelect.innerHTML = j.physicians.map(p => {
+            const value = p.personId ?? p.PersonId ?? p.id ?? '';
+            const computedName = `${p.firstName || ''} ${p.lastName || ''}`.trim();
+            const label = (p.fullName ?? p.FullName ?? p.name ?? computedName) || JSON.stringify(p);
+            return `<option value="${value}">${label}</option>`;
+          }).join('');
+          if (physicianSelect.options && physicianSelect.options.length) physicianSelect.selectedIndex = 0;
+            try { if (physicianSelect && physicianSelect._custom && typeof physicianSelect._custom.refresh === 'function') physicianSelect._custom.refresh(); } catch (e) {}
+        }
+      } catch (e) { log('populate selects error'); }
+      await loadSupportData();
       try {
         if (j && Array.isArray(j.logs)) {
           log('--- Login API Logs ---');
@@ -1027,58 +1353,207 @@
         }
       } catch (e) { /* ignore render login logs error */ }
     } else {
-      // Login failed; keep logs minimal
-      try { document.getElementById('seedCard').style.display = 'none'; } catch (e) {}
-      try { document.getElementById('supportCard').style.display = 'none'; } catch (e) {}
+      // Login failed; tell the user why
+      isAuthenticated = false;
+      showToast('error', 'Login failed: ' + ((j && j.error) || 'check the API URL, facility id and credentials'));
+      setVisibility(authView, true, 'block');
+      setVisibility(appShell, false, 'flex');
+      setVisibility(seedCard, false, 'block');
+      setVisibility(supportCard, false, 'block');
     }
+  }
+  // Spinner on the Login button from click until the login (and org/support data load) finishes
+  loginBtn.addEventListener('click', async () => {
+    if (loginBtn.disabled) return;
+    loginBtn.classList.add('is-loading');
+    loginBtn.disabled = true;
+    try { await doLogin(); }
+    catch (e) { showToast('error', 'Login failed: ' + (e && e.message ? e.message : String(e))); }
+    finally { loginBtn.classList.remove('is-loading'); loginBtn.disabled = false; }
   });
 
-  if (autoLoginBtn) {
-    autoLoginBtn.addEventListener('click', async () => {
-      // Keep logs in sync with login attempts
-      logBuffer.splice(0, logBuffer.length);
-      renderTable();
-      const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: autoUsername?.value, password: autoPassword?.value, facilityId: Number(autoFacilityId?.value), apiUrl: autoApiUrl?.value }) });
-      let j = null;
-      try { j = await res.json(); } catch (e) { j = null; }
-      if (j && j.ok && j.token) {
-        token = j.token;
-        if (autoRunCard) autoRunCard.style.display = '';
-      } else {
-        if (autoRunCard) autoRunCard.style.display = 'none';
-      }
-      if (j && Array.isArray(j.logs)) {
-        j.logs.forEach(l => {
-          try {
-            const when = formatTime(l.startTime || l.timestamp);
-            const status = l.status || (l.error ? 'error' : 'unknown');
-            const dur = Number(l.durationMs || 0);
-            const dsec = (dur/1000).toFixed(2)+'s';
-            pushLogEntry({ time: when, method: l.method, url: l.url, status, duration: dsec, error: l.error });
-          } catch (e) { /* ignore per-log parse error */ }
-        });
-        renderTable();
-      }
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', async () => {
+      try {
+        await fetch('/logout', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ token }) });
+      } catch (e) { /* ignore network errors; still clear local session */ }
+      token = null;
+      isAuthenticated = false;
+      // Reload to reset all in-memory UI state and return to the login screen
+      location.reload();
     });
   }
 
-  // logout removed — token is kept in-memory until page reload
+  if (autoRunBtn) {
+    autoRunBtn.addEventListener('click', async () => {
+      const payload = {
+        opts: {
+          action: autoActionSelect ? autoActionSelect.value : 'financialClearance',
+          mode: 'auto',
+          count: Number(autoCount && autoCount.value ? autoCount.value : 1) || 1,
+          concurrency: Number(autoConcurrency && autoConcurrency.value ? autoConcurrency.value : 0) || undefined,
+          apiUrl: apiUrl.value,
+          facilityId: Number(facilityId.value),
+          username: username.value,
+          password: password.value
+        }
+      };
+      await executeSeedRun({
+        payload,
+        totalCount: Number(autoCount && autoCount.value ? autoCount.value : 1) || 1
+      });
+    });
+  }
 
-  if (loginCollapseBtn) {
-    loginCollapseBtn.addEventListener('click', () => {
-      if (!loginCardBody) return;
-      const isHidden = loginCardBody.style.display === 'none';
-      if (isHidden) {
-        loginCardBody.style.display = 'block';
-        if (loginCollapseIcon) loginCollapseIcon.style.transform = 'rotate(0deg)';
-        if (loginCollapseLabel) loginCollapseLabel.textContent = 'Collapse';
-        if (loginCard) loginCard.classList.remove('collapsed');
-      } else {
-        loginCardBody.style.display = 'none';
-        if (loginCollapseIcon) loginCollapseIcon.style.transform = 'rotate(-90deg)';
-        if (loginCollapseLabel) loginCollapseLabel.textContent = 'Expand';
-        if (loginCard) loginCard.classList.add('collapsed');
+  // Contracts / Transaction Codes / Case Flags: show counts plus every failed item with its error
+  function renderConfigResult(statusEl, j, total, noun) {
+    try { if (j && Array.isArray(j.logs)) pushApiLogs(j.logs); } catch (e) {}
+    if (!statusEl) return;
+    let details = statusEl.nextElementSibling && statusEl.nextElementSibling.classList && statusEl.nextElementSibling.classList.contains('config-result')
+      ? statusEl.nextElementSibling : null;
+    if (!details) {
+      details = document.createElement('div');
+      details.className = 'config-result';
+      statusEl.insertAdjacentElement('afterend', details);
+    }
+    details.innerHTML = '';
+    if (!j || (j.ok === false && !Array.isArray(j.results))) {
+      const msg = (j && j.error) || 'Request failed';
+      statusEl.textContent = `Failed: ${msg}`;
+      statusEl.style.color = '#b91c1c';
+      showToast('error', `${noun}: ${msg}`);
+      return;
+    }
+    const results = Array.isArray(j.results) ? j.results : [];
+    const passed = results.filter(r => r.ok).length;
+    const failed = results.length - passed;
+    statusEl.style.color = failed ? '#b91c1c' : '#15803d';
+    statusEl.textContent = `Created ${passed}/${total}${failed ? ` · ${failed} failed` : ''}`;
+    const created = results.filter(r => r.ok).map(r => r.contractName || r.transactionCodeName || r.caseFlagName).filter(Boolean);
+    if (created.length) {
+      const ok = document.createElement('div');
+      ok.className = 'hint';
+      ok.textContent = `Created: ${created.slice(0, 10).join(', ')}${created.length > 10 ? ` … (+${created.length - 10} more)` : ''}`;
+      details.appendChild(ok);
+    }
+    if (failed) {
+      showToast('error', `${noun}: ${passed} created, ${failed} failed. ${results.find(r => !r.ok).error || ''}`);
+    } else {
+      showToast('success', `${noun}: ${passed} of ${total} created.`);
+    }
+  }
+
+  // Start a contracts / transaction codes / case flags run and follow it with the progress card
+  async function executeConfigRun({ endpoint, payload, button, statusEl, card, noun }) {
+    const total = Number(payload && payload.opts && payload.opts.count) || 1;
+    if (button) { button.classList.add('is-loading'); button.disabled = true; }
+    if (statusEl) { statusEl.textContent = 'Running…'; statusEl.style.color = ''; }
+    card.reset(total, noun);
+    try {
+      let start = null;
+      try {
+        const res = await fetch(endpoint, { method: 'POST', headers: {'Content-Type':'application/json','token': token || ''}, body: JSON.stringify(payload) });
+        try { start = await res.json(); } catch (e) { start = { ok: false, error: `Server returned HTTP ${res.status} with an invalid response` }; }
+      } catch (e) {
+        start = { ok: false, error: 'Could not reach the seeder server: ' + (e && e.message ? e.message : String(e)) };
       }
+      if (!start || !start.ok || !start.runId) {
+        const stale = start && start.ok && !start.runId && Array.isArray(start.results);
+        const msg = (start && start.error) || (stale ? 'The seeder server is running an older build than this page. Stop it and start it again (npm start), then reload this page.' : `${noun} run could not be started.`);
+        card.finish({ total, completed: 0, passed: 0, failed: 0 }, msg);
+        if (start && Array.isArray(start.logs)) pushApiLogs(start.logs);
+        renderConfigResult(statusEl, { ok: false, error: msg }, total, noun);
+        return;
+      }
+      const st = await pollRunStatus(start.runId, start.total || total, card);
+      const final = st.final || {};
+      const errText = st.error || final.error;
+      card.finish(st, errText);
+      renderConfigResult(statusEl, errText ? { ok: false, error: errText } : final, total, noun);
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      card.finish({ total, completed: 0, passed: 0, failed: 0 }, msg);
+      renderConfigResult(statusEl, { ok: false, error: msg }, total, noun);
+    } finally {
+      if (button) { button.classList.remove('is-loading'); button.disabled = false; }
+    }
+  }
+
+  if (contractsSendBtn) {
+    contractsSendBtn.addEventListener('click', async () => {
+      const isManual = contractsMode && contractsMode.value === 'manual';
+      const payload = {
+        opts: isManual ? {
+          mode: 'manual',
+          apiUrl: apiUrl.value,
+          facilityId: Number(facilityId.value),
+          count: Number(contractsManualCount && contractsManualCount.value ? contractsManualCount.value : 1) || 1,
+          isHybridContract: false,
+          contractType: contractType ? contractType.value : undefined,
+          pctBilledCharges: (contractType && contractType.value === '% of Billed Charges' && contractPctBilledCharges && contractPctBilledCharges.value !== '') ? Number(contractPctBilledCharges.value) : undefined,
+          pctAllowed: (contractType && contractType.value === 'Contract Fee Schedule' && contractPctAllowed && contractPctAllowed.value !== '') ? Number(contractPctAllowed.value) : undefined,
+          effectiveDate: contractEffectiveDate ? contractEffectiveDate.value : undefined,
+          expiryDate: contractExpiryDate ? contractExpiryDate.value : undefined,
+          notes: contractNotes ? contractNotes.value : undefined
+        } : {
+          mode: 'auto',
+          apiUrl: apiUrl.value,
+          facilityId: Number(facilityId.value),
+          count: Number(contractsAutoCount && contractsAutoCount.value ? contractsAutoCount.value : 1) || 1
+        }
+      };
+      await executeConfigRun({ endpoint: '/contracts', payload, button: contractsSendBtn, statusEl: contractsStatus, card: contractsProgress, noun: 'Contracts' });
+    });
+  }
+
+  if (transactionsSendBtn) {
+    transactionsSendBtn.addEventListener('click', async () => {
+      const isManual = transactionsMode && transactionsMode.value === 'manual';
+      const payload = {
+        opts: isManual ? {
+          mode: 'manual',
+          apiUrl: apiUrl.value,
+          facilityId: Number(facilityId.value),
+          count: Number(transactionsManualCount && transactionsManualCount.value ? transactionsManualCount.value : 1) || 1,
+          type: transactionCodeType ? transactionCodeType.value : undefined,
+          toDebit: (transactionCodeToDebit && transactionCodeToDebit.value !== '') ? transactionCodeToDebit.value : undefined,
+          toCredit: (transactionCodeToCredit && transactionCodeToCredit.value !== '') ? transactionCodeToCredit.value : undefined
+        } : {
+          mode: 'auto',
+          apiUrl: apiUrl.value,
+          facilityId: Number(facilityId.value),
+          count: Number(transactionsAutoCount && transactionsAutoCount.value ? transactionsAutoCount.value : 1) || 1
+        }
+      };
+      await executeConfigRun({ endpoint: '/transaction-codes', payload, button: transactionsSendBtn, statusEl: transactionsStatus, card: transactionsProgress, noun: 'Transaction Codes' });
+    });
+  }
+
+  if (caseFlagsSendBtn) {
+    caseFlagsSendBtn.addEventListener('click', async () => {
+      const isManual = caseFlagsMode && caseFlagsMode.value === 'manual';
+      const payload = {
+        opts: isManual ? {
+          mode: 'manual',
+          apiUrl: apiUrl.value,
+          facilityId: Number(facilityId.value),
+          count: Number(caseFlagsManualCount && caseFlagsManualCount.value ? caseFlagsManualCount.value : 1) || 1,
+          flagName: caseFlagName ? caseFlagName.value : undefined,
+          abbreviation: caseFlagAbbreviation ? caseFlagAbbreviation.value : undefined,
+          color: caseFlagColor ? caseFlagColor.value : undefined,
+          visibility: caseFlagVisibility
+        } : {
+          mode: 'auto',
+          apiUrl: apiUrl.value,
+          facilityId: Number(facilityId.value),
+          count: Number(caseFlagsAutoCount && caseFlagsAutoCount.value ? caseFlagsAutoCount.value : 1) || 1
+        }
+      };
+      if (isManual) {
+        if (!String(payload.opts.flagName || '').trim()) { alert('Flag Name is required.'); if (caseFlagName) caseFlagName.focus(); return; }
+        if (payload.opts.count === 1 && String(payload.opts.abbreviation || '').length !== 2) { alert('Abbreviation must be exactly 2 letters.'); if (caseFlagAbbreviation) caseFlagAbbreviation.focus(); return; }
+      }
+      await executeConfigRun({ endpoint: '/case-flags', payload, button: caseFlagsSendBtn, statusEl: caseFlagsStatus, card: caseFlagsProgress, noun: 'Case Flags' });
     });
   }
 
@@ -1172,8 +1647,8 @@
 
     const payload = {
       opts: {
-        action: 'createBasicPatients',
-        mode: mode.value,
+        action: manualActionSelect && manualActionSelect.value ? manualActionSelect.value : 'createBasicPatients',
+        mode: 'manual',
         suffix: suffix.value,
         count: Number(count.value),
         concurrency: Number(concurrency && concurrency.value ? concurrency.value : 0) || undefined,
@@ -1211,34 +1686,16 @@
         , flowDepth: flowDepth ? Number(flowDepth.value) : 3
       }
     };
+    if (payload.opts.insuranceType === 'create' && !String(payload.opts.suffix || '').trim()) {
+      alert('Suffix is required when creating insurance.');
+      if (suffix) suffix.focus();
+      return;
+    }
     await executeSeedRun({
       payload,
-      progressCtrl: progressControllers.manual,
       totalCount: Number(count && count.value ? count.value : 1) || 1
     });
   });
-
-  if (autoRunBtn) {
-    autoRunBtn.addEventListener('click', async () => {
-      const payload = {
-        opts: {
-          action: autoActionSelect ? autoActionSelect.value : 'createBasicPatients',
-          mode: 'auto',
-          count: Number(autoCount && autoCount.value ? autoCount.value : 1) || 1,
-          concurrency: Number(autoConcurrency && autoConcurrency.value ? autoConcurrency.value : 0) || undefined,
-          apiUrl: autoApiUrl ? autoApiUrl.value : '',
-          facilityId: autoFacilityId && autoFacilityId.value ? Number(autoFacilityId.value) : undefined,
-          username: autoUsername ? autoUsername.value : '',
-          password: autoPassword ? autoPassword.value : ''
-        }
-      };
-      await executeSeedRun({
-        payload,
-        progressCtrl: progressControllers.auto,
-        totalCount: Number(autoCount && autoCount.value ? autoCount.value : 1) || 1
-      });
-    });
-  }
 
   // Progress UI removed
 })();
