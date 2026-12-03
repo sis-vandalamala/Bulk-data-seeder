@@ -1278,12 +1278,20 @@
     });
   }
 
-  async function doLogin() {
+  // The login token lives in sessionStorage: it survives a page reload but is dropped when the tab/browser is
+  // closed (or on Logout). No password is stored.
+  const SESSION_KEY = 'seeder.session';
+  function saveSession(data) { try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(data)); } catch (e) {} }
+  function loadSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
+  function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {} }
+
+  async function doLogin(restored) {
     // Clear previous logs on each login attempt
     logBuffer.splice(0, logBuffer.length);
     renderTable();
     let j;
-    try {
+    if (restored) j = restored;
+    else try {
       const res = await fetch('/login', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username: username.value, password: password.value, facilityId: Number(facilityId.value), apiUrl: apiUrl.value, orgType: ($('orgType') || {}).value || '' }) });
       j = await res.json();
     } catch (e) {
@@ -1292,6 +1300,7 @@
     if (j && j.ok && j.token) {
       token = j.token;
       isAuthenticated = true;
+      if (!restored) saveSession({ token: j.token, apiUrl: apiUrl.value, facilityId: facilityId.value, username: username.value });
       try { applyOrgTrackers(!!j.isAnesthesiaBilling); } catch (e) {}
       try { renderOrgHeader(j.orgId || Number(facilityId.value), j.orgName, !!j.isAnesthesiaBilling, j.organizations || []); } catch (e) {}
       if (logoutBtn) { logoutBtn.classList.remove('is-hidden'); }
@@ -1383,10 +1392,26 @@
       } catch (e) { /* ignore network errors; still clear local session */ }
       token = null;
       isAuthenticated = false;
+      clearSession();
       // Reload to reset all in-memory UI state and return to the login screen
       location.reload();
     });
   }
+
+  // After a reload, restore the login from the saved token (if the server still knows it)
+  (async () => {
+    const saved = loadSession();
+    if (!saved || !saved.token) return;
+    try {
+      const res = await fetch('/session', { headers: { 'token': saved.token } });
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j || !j.ok) { clearSession(); return; }
+      if (saved.apiUrl) apiUrl.value = saved.apiUrl;
+      if (saved.facilityId) facilityId.value = saved.facilityId;
+      if (saved.username) username.value = saved.username;
+      await doLogin(j);
+    } catch (e) { /* server unreachable: stay on the login screen, keep the saved token for the next reload */ }
+  })();
 
   if (autoRunBtn) {
     autoRunBtn.addEventListener('click', async () => {

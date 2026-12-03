@@ -4,7 +4,8 @@ import fs from 'fs';
 import os from 'os';
 import { exec } from 'child_process';
 import { loginUser, logoutUser, getUserOrganizations, setSessionOrganization, entityTypeLabel, ENTITY_TYPE_ANESTHESIA_BILLING } from './auth';
-import { setGlobalApiLogger, describeApiError, resetRunControl, cancelRun, setThrottleNotifier, RUN_STOPPED_MESSAGE } from '../src/utils/api';
+import { setGlobalApiLogger, describeApiError, cancelRun, setThrottleNotifier, createRunContext, runInContext, RUN_STOPPED_MESSAGE } from '../src/utils/api';
+import type { RunContext } from '../src/utils/api';
 import { postJson } from '../src/utils/api';
 import { createBasicPatients, CASE_STAGE_LABELS, isUsableAppointmentType } from '../src/services/patient.service';
 import { createInsurance, extractInsuranceInsertOverrides } from '../src/services/insurance.service';
@@ -17,21 +18,21 @@ import { createTransactionCodes } from '../src/services/transactionCode.service'
 const app = express();
 app.use(express.json());
 
-// Session middleware: capture token from incoming requests and store it on app.locals
-app.use((req, _res, next) => {
-	try {
-		const headerToken = (req.headers && (req.headers as any)['token']) || undefined;
-		const bodyToken = req.body && req.body.token ? req.body.token : undefined;
-		const token = headerToken || bodyToken;
-		if (token) {
-			const t = Array.isArray(token) ? token[0] : token;
-			(req.app.locals as any).token = t;
-		}
-	} catch (e) {
-		// ignore
-	}
-	next();
-});
+// Per-user sessions. Every login gets its own token, and everything that used to be stored once on
+// app.locals (org, api url, ...) is kept per token, so several users can work at the same time.
+type Session = { orgId?: number; orgName?: string; isAnesthesiaBilling: boolean; apiUrl?: string; organizations: any[] };
+const sessions = new Map<string, Session>();
+function tokenOf(req: express.Request): any {
+	const headerToken = (req.headers && (req.headers as any)['token']) || undefined;
+	const bodyToken = req.body && req.body.token ? req.body.token : undefined;
+	const t = headerToken || bodyToken;
+	if (!t) return null;
+	return String(Array.isArray(t) ? t[0] : t) || null;
+}
+function sessionOf(req: express.Request): Session {
+	const t = tokenOf(req);
+	return (t && sessions.get(t)) || { isAnesthesiaBilling: false, organizations: [] };
+}
 
 // serve UI
 const uiDir = path.join(__dirname, '..', 'src', 'ui');
@@ -41,19 +42,14 @@ app.use('/ui', express.static(uiDir)); // legacy path (logo references /ui/asset
 app.post('/login', async (req, res) => {
 	const { username, password, facilityId, apiUrl, orgType } = req.body || {};
 	try {
-		// ensure a fresh place to collect logs for this login request (clear previous)
-		(req.app.locals as any).apiLogs = [];
-		const instanceLogs = (req.app.locals as any).apiLogs;
+		// each login request collects its own logs
+		const instanceLogs: any[] = [];
 		const logger = (entry: any) => { try { instanceLogs.push(entry); } catch (e) {} };
 
 		const out = await loginUser(apiUrl, username, password, facilityId, logger, orgType);
-		// if login returned a token, store it on the server app locals so server-side calls can reuse it
+		// remember this user's session (org, api url, ...) under their own token
 		if (out && out.ok && out.token) {
-			(req.app.locals as any).token = out.token;
-			(req.app.locals as any).orgId = out.orgId;
-			(req.app.locals as any).isAnesthesiaBilling = !!(out as any).isAnesthesiaBilling;
-			(req.app.locals as any).apiUrl = apiUrl;
-			(req.app.locals as any).organizations = (out as any).organizations || [];
+			sessions.set(String(out.token), { orgId: out.orgId, orgName: (out as any).orgName, isAnesthesiaBilling: !!(out as any).isAnesthesiaBilling, apiUrl, organizations: (out as any).organizations || [] });
 		}
 		// include any recorded logs from login in the response
 		res.json(Object.assign({}, out, { logs: instanceLogs }));
@@ -64,13 +60,13 @@ app.post('/login', async (req, res) => {
 
 // Change Login Location: re-bind the session to another organization without logging in again
 app.post('/change-org', async (req, res) => {
-	const locals = req.app.locals as any;
-	const token = locals.token || (req.headers as any).token;
+	const token = tokenOf(req);
+	const locals = sessionOf(req) as any;
 	const apiUrl = (req.body && req.body.apiUrl) || locals.apiUrl;
 	const orgId = Number(req.body && req.body.orgId);
 	if (!token || !apiUrl) return res.status(401).json({ ok: false, error: 'Not logged in' });
 	if (!orgId) return res.status(400).json({ ok: false, error: 'orgId is required' });
-	const busy = runningJob();
+	const busy = runningJob(token);
 	if (busy) return res.status(409).json({ ok: false, error: `A run is in progress (${busy.completed}/${busy.total} done). Change the location after it finishes.` });
 	try {
 		let orgs: any[] = Array.isArray(locals.organizations) && locals.organizations.length ? locals.organizations : [];
@@ -81,6 +77,7 @@ app.post('/change-org', async (req, res) => {
 		if (sessionInfo && sessionInfo.setSessionOrgSuccessful === false) throw new Error('The API refused to switch the session to this organization');
 		const entityType = org ? org.entityType : undefined;
 		locals.orgId = orgId;
+		locals.orgName = org ? org.name : locals.orgName;
 		locals.isAnesthesiaBilling = entityType === ENTITY_TYPE_ANESTHESIA_BILLING;
 		return res.json({ ok: true, orgId, orgName: org ? org.name : undefined, entityType, entityTypeLabel: entityTypeLabel(entityType), isAnesthesiaBilling: locals.isAnesthesiaBilling });
 	} catch (e: any) {
@@ -88,8 +85,18 @@ app.post('/change-org', async (req, res) => {
 	}
 });
 
+// Lets the page restore its login after a reload: the browser keeps the token in sessionStorage
+// and asks for the matching server-side session (unknown token => the server restarted or the user logged out).
+app.get('/session', (req, res) => {
+	const t = tokenOf(req);
+	const sess = t ? sessions.get(String(t)) : undefined;
+	if (!sess) return res.status(401).json({ ok: false, error: 'No active session' });
+	res.json({ ok: true, token: t, orgId: sess.orgId, orgName: sess.orgName, isAnesthesiaBilling: sess.isAnesthesiaBilling, apiUrl: sess.apiUrl, organizations: sess.organizations });
+});
+
 app.post('/logout', (req, res) => {
 	const { token } = req.body || {};
+	if (token) sessions.delete(String(token));
 	res.json(logoutUser(token));
 });
 
@@ -148,6 +155,8 @@ const ANES_MANUAL_DEPTH_TRACKER = ['Financial Clearance Tracker', 'Clinical Docu
 type SeedFailure = { index: number; patientName?: string; patientId?: number; caseSummaryId?: number; stage?: string; error: string };
 type SeedJob = {
 	runId: string;
+	owner: string | null; // login token of the user who started the run
+	ctx: RunContext; // this run's own logger / Stop flag / throttle state
 	status: 'running' | 'finished' | 'error' | 'stopped';
 	stopRequested?: boolean;
 	stopped?: number; // cases cut short by the Stop button (not counted as failed)
@@ -175,8 +184,9 @@ function rememberJob(job: SeedJob) {
 		seedJobs.delete(oldest);
 	}
 }
-function runningJob() {
-	for (const j of seedJobs.values()) if (j.status === 'running') return j;
+// One run at a time per user (login); different users run in parallel.
+function runningJob(owner: string | null) {
+	for (const j of seedJobs.values()) if (j.status === 'running' && j.owner === owner) return j;
 	return undefined;
 }
 function compactResult(r: any) {
@@ -197,10 +207,10 @@ function compactResult(r: any) {
 }
 
 app.post('/seed', (req, res) => {
-	const token = (req.app.locals as any).token || (req.headers as any).token || null;
+	const token = tokenOf(req);
 	const opts = req.body && req.body.opts ? req.body.opts : {};
 	const actionStr = String((opts && (opts as any).action) ? (opts as any).action : 'financialClearance');
-	const isAnes = !!(req.app.locals as any).isAnesthesiaBilling;
+	const isAnes = sessionOf(req).isAnesthesiaBilling;
 	const isAuto = opts.mode === 'auto';
 	const target = isAnes ? ANES_TRACKER_TARGETS[actionStr] : TRACKER_TARGETS[actionStr];
 	if (!target) {
@@ -211,17 +221,19 @@ app.post('/seed', (req, res) => {
 				: `Unknown workflow action "${actionStr}"`);
 		return res.status(400).json({ ok: false, error: msg });
 	}
-	const busy = runningJob();
-	if (busy) return res.status(409).json({ ok: false, error: `A seed run is already in progress (${busy.completed}/${busy.total} cases done). Wait for it to finish.`, runId: busy.runId });
+	const busy = runningJob(token);
+	if (busy) return res.status(409).json({ ok: false, error: `You already have a seed run in progress (${busy.completed}/${busy.total} cases done). Wait for it to finish.`, runId: busy.runId });
 
-	resetRunControl();
 	// Manual mode now has a Target Tracker dropdown: name the run after the tracker that was picked (legacy action: createBasicPatients)
 	const pickedTracker = !isAuto && actionStr !== 'createBasicPatients' && actionStr !== 'dischargeCases';
 	const requestedDepth = isAuto ? target.flowDepth : (typeof opts.flowDepth === 'number' ? opts.flowDepth : target.flowDepth);
 	const total = Math.max(1, Number(opts.count) || 1);
 	const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+	const ctx = createRunContext();
 	const job: SeedJob = {
 		runId,
+		owner: token,
+		ctx,
 		status: 'running',
 		targetTracker: (isAuto || pickedTracker) ? target.label : ((isAnes ? ANES_MANUAL_DEPTH_TRACKER : MANUAL_DEPTH_TRACKER)[Math.max(0, Math.min(3, requestedDepth))] || target.label),
 		total,
@@ -239,12 +251,13 @@ app.post('/seed', (req, res) => {
 	}
 	rememberJob(job);
 	const logger = (entry: any) => { try { job.logs.push(entry); } catch (e) {} };
-	// set global logger so postJson calls anywhere will be captured
-	setGlobalApiLogger(logger);
-	setThrottleNotifier((m) => { if (!job.warnings.includes(m)) job.warnings.push(m); });
 	// Respond right away; the UI polls GET /seed/status for live progress
 	res.json({ ok: true, runId, total, targetTracker: job.targetTracker, warnings: job.warnings });
 
+	// everything below runs inside this run's own context (logger, Stop flag, throttle), isolated from other users' runs
+	runInContext(ctx, () => {
+	setGlobalApiLogger(logger);
+	setThrottleNotifier((m) => { if (!job.warnings.includes(m)) job.warnings.push(m); });
 	(async () => {
 		const runStart = Date.now();
 		try {
@@ -357,17 +370,17 @@ app.post('/seed', (req, res) => {
 		} finally {
 			setGlobalApiLogger(undefined);
 			setThrottleNotifier(undefined);
-			if (job.stopRequested) resetRunControl(); // later requests (org change, dropdowns) must not be treated as stopped
 		}
 	})();
+	});
 });
 
 // Stop button: no new cases start and in-flight cases end at their next API call.
-app.post('/seed/stop', (_req, res) => {
-	const job = runningJob();
+app.post('/seed/stop', (req, res) => {
+	const job = runningJob(tokenOf(req));
 	if (!job) return res.json({ ok: true, stopped: false, message: 'No run is in progress' });
 	job.stopRequested = true;
-	cancelRun();
+	cancelRun(job.ctx);
 	res.json({ ok: true, stopped: true, runId: job.runId });
 });
 
@@ -408,17 +421,16 @@ app.get('/seed/status', (req, res) => {
 // exactly like a case seeding run (one run of any kind at a time, since API logging is global).
 type ConfigHooks = { onItemStart: (index: number, stage: string) => void; onItemComplete: (r: any) => void };
 function runConfigJob(req: express.Request, res: express.Response, label: string, work: (ctx: { token: string; opts: any; logger: (e: any) => void; hooks: ConfigHooks }) => Promise<{ results: any[]; route?: string }>) {
-	const token = (req.app.locals as any).token || (req.headers as any).token || null;
+	const token = tokenOf(req);
 	const opts = req.body && req.body.opts ? req.body.opts : {};
-	const busy = runningJob();
-	if (busy) return res.status(409).json({ ok: false, error: `Another run is in progress (${busy.completed}/${busy.total} done). Wait for it to finish.`, runId: busy.runId });
+	const busy = runningJob(token);
+	if (busy) return res.status(409).json({ ok: false, error: `You already have a run in progress (${busy.completed}/${busy.total} done). Wait for it to finish.`, runId: busy.runId });
 	const total = Math.max(1, Number(opts.count) || 1);
 	const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-	resetRunControl();
-	const job: SeedJob = { runId, status: 'running', targetTracker: label, total, completed: 0, passed: 0, failed: 0, inStage: {}, failures: [], warnings: [], logs: [], startedAt: Date.now() };
+	const ctx = createRunContext();
+	const job: SeedJob = { runId, owner: token, ctx, status: 'running', targetTracker: label, total, completed: 0, passed: 0, failed: 0, inStage: {}, failures: [], warnings: [], logs: [], startedAt: Date.now() };
 	rememberJob(job);
 	const logger = (entry: any) => { try { job.logs.push(entry); } catch (e) {} };
-	setGlobalApiLogger(logger);
 	res.json({ ok: true, runId, total, targetTracker: label, warnings: [] });
 
 	const hooks: ConfigHooks = {
@@ -435,6 +447,8 @@ function runConfigJob(req: express.Request, res: express.Response, label: string
 			}
 		},
 	};
+	runInContext(ctx, () => {
+	setGlobalApiLogger(logger);
 	(async () => {
 		try {
 			const out = await work({ token, opts, logger, hooks });
@@ -460,6 +474,7 @@ function runConfigJob(req: express.Request, res: express.Response, label: string
 			setGlobalApiLogger(undefined);
 		}
 	})();
+	});
 }
 
 app.post('/contracts', (req, res) => runConfigJob(req, res, 'Contracts', ({ token, opts, logger, hooks }) => createContracts({
@@ -495,7 +510,7 @@ app.post('/case-flags', (req, res) => runConfigJob(req, res, 'Case Flags', ({ to
 	apiBaseUrl: opts.apiUrl || opts.url,
 	token,
 	// the lock and the flags belong to the org the session is bound to
-	organizationId: Number((req.app.locals as any).orgId || opts.facilityId),
+	organizationId: Number(sessionOf(req).orgId || opts.facilityId),
 	mode: opts.mode,
 	count: Number(opts.count) || 1,
 	flagName: opts.flagName,
@@ -506,9 +521,11 @@ app.post('/case-flags', (req, res) => runConfigJob(req, res, 'Case Flags', ({ to
 })));
 
 // Support data endpoint: fetch rooms, appointment types, physicians for given facility/org
+// each request gets its own API-log context so concurrent users' dropdown loads don't mix logs
+app.use('/support-data', (_req, _res, next) => runInContext(createRunContext(), next));
 app.post('/support-data', async (req, res) => {
 	try {
-		const token = (req.app.locals as any).token || (req.headers as any).token || null;
+		const token = tokenOf(req);
 		const apiUrl = (req.body && req.body.apiUrl) ? req.body.apiUrl : (req.body && req.body.apiBaseUrl ? req.body.apiBaseUrl : undefined);
 		const facilityId = (req.body && (req.body.facilityId ?? req.body.orgId)) as number | undefined;
 		if (!apiUrl) return res.status(400).json({ ok: false, error: 'apiUrl is required' });

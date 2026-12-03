@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { AsyncLocalStorage } from 'async_hooks';
 
 export type ApiLogEntry = {
 	url: string;
@@ -11,10 +12,37 @@ export type ApiLogEntry = {
 	timestamp: string;
 };
 
-let globalLogger: ((entry: ApiLogEntry) => void) | undefined = undefined;
+// ---------------------------------------------------------------------------
+// Per-run context. Several users can seed at the same time, so everything that used to be
+// process-wide (API logger, Stop flag, abort signal, gateway throttle) lives on a RunContext that
+// follows the run through its async calls (AsyncLocalStorage). Code running outside any run
+// (login, dropdown data) uses a shared fallback context.
+// ---------------------------------------------------------------------------
+export class RunContext {
+	logger: ((entry: ApiLogEntry) => void) | undefined;
+	throttleNotifier: ((message: string) => void) | undefined;
+	cancelled = false;
+	abort = new AbortController();
+	blockedUntil = 0;
+	blockLevel = 0;
+	maxInFlight = Number.POSITIVE_INFINITY;
+	inFlight = 0;
+	successStreak = 0;
+}
+const runStore = new AsyncLocalStorage<RunContext>();
+const fallbackContext = new RunContext();
+const currentContext = () => runStore.getStore() || fallbackContext;
+export function createRunContext() { return new RunContext(); }
+export function runInContext<T>(ctx: RunContext, fn: () => T): T { return runStore.run(ctx, fn); }
+
+// Every axios call picks up the signal of the run it belongs to (unless the call set its own).
+axios.interceptors.request.use((config) => {
+	if (!config.signal) config.signal = currentContext().abort.signal;
+	return config;
+});
 
 export function setGlobalApiLogger(fn?: (entry: ApiLogEntry) => void) {
-	globalLogger = fn;
+	currentContext().logger = fn;
 }
 
 // Minimal non-blocking log emitter — uses setImmediate so it won't block the current
@@ -23,10 +51,11 @@ export function setGlobalApiLogger(fn?: (entry: ApiLogEntry) => void) {
 // (Sending to both produced every log line twice whenever the caller passed the global logger as logFn.)
 function emitLog(entry: ApiLogEntry, logFn?: (entry: ApiLogEntry) => void) {
 	try {
+		const runLogger = currentContext().logger; // capture now: the deliver callback runs outside the run's context
 		const deliver = () => {
 			try {
 				if (logFn) logFn(entry);
-				else if (globalLogger) globalLogger(entry);
+				else if (runLogger) runLogger(entry);
 			} catch (e) {}
 			// console fallback can be enabled explicitly in env for developer visibility
 			try { consoleFallback(entry); } catch (e) {}
@@ -188,44 +217,36 @@ const GET_MAX_ATTEMPTS = 3;
 // (HTTP 403 with an HTML "The request is blocked" page).
 // ---------------------------------------------------------------------------
 export const RUN_STOPPED_MESSAGE = 'Run stopped by user';
-let runCancelled = false;
-let blockedUntil = 0;
-let blockLevel = 0;
-let maxInFlight = Number.POSITIVE_INFINITY;
-let inFlight = 0;
-let throttleNotifier: ((message: string) => void) | undefined;
 const BLOCK_BASE_PAUSE_MS = 60000;
 const BLOCK_MAX_PAUSE_MS = 300000;
 const BLOCK_MAX_ATTEMPTS = 8;
 const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-// One AbortController per run: Stop aborts every in-flight request at once (axios default signal covers all axios calls).
-let runAbort = new AbortController();
-axios.defaults.signal = runAbort.signal;
+// Stop aborts every in-flight request of one run at once (the request interceptor above attaches the run's signal).
 export function resetRunControl() {
-	runCancelled = false; blockedUntil = 0; blockLevel = 0; successStreak = 0; maxInFlight = Number.POSITIVE_INFINITY; inFlight = 0;
-	runAbort = new AbortController();
-	axios.defaults.signal = runAbort.signal;
+	const c = currentContext();
+	c.cancelled = false; c.blockedUntil = 0; c.blockLevel = 0; c.successStreak = 0; c.maxInFlight = Number.POSITIVE_INFINITY; c.inFlight = 0;
+	c.abort = new AbortController();
 }
-export function cancelRun() { runCancelled = true; try { runAbort.abort(); } catch (e) {} }
-export function isRunCancelled() { return runCancelled; }
-export function setThrottleNotifier(fn?: (message: string) => void) { throttleNotifier = fn; }
+export function cancelRun(ctx?: RunContext) { const c = ctx || currentContext(); c.cancelled = true; try { c.abort.abort(); } catch (e) {} }
+export function isRunCancelled() { return currentContext().cancelled; }
+export function setThrottleNotifier(fn?: (message: string) => void) { currentContext().throttleNotifier = fn; }
 function stoppedError() { const e: any = new Error(RUN_STOPPED_MESSAGE); e.code = 'RUN_STOPPED'; return e; }
 
-async function waitForGate() {
+async function waitForGate(c: RunContext) {
 	for (;;) {
-		if (runCancelled) throw stoppedError();
-		const wait = blockedUntil - Date.now();
+		if (c.cancelled) throw stoppedError();
+		const wait = c.blockedUntil - Date.now();
 		if (wait <= 0) return;
 		await sleepMs(Math.min(wait, 1000));
 	}
 }
-async function acquireSlot() {
-	while (inFlight >= maxInFlight) {
-		if (runCancelled) throw stoppedError();
+async function acquireSlot(c: RunContext) {
+	while (c.inFlight >= c.maxInFlight) {
+		if (c.cancelled) throw stoppedError();
 		await sleepMs(100);
 	}
-	inFlight += 1;
+	c.inFlight += 1;
 }
 function isGatewayBlock(err: any) {
 	const resp = err && err.response;
@@ -236,43 +257,43 @@ function isGatewayBlock(err: any) {
 // Recovery: after a streak of successful calls, ease the throttle back (shorter next pause, one more parallel request).
 const RECOVERY_STREAK = 20;
 const RECOVERY_MAX_PARALLEL = 6;
-let successStreak = 0;
-function onCallSuccess() {
-	if (blockLevel === 0 && !Number.isFinite(maxInFlight)) return;
-	successStreak += 1;
-	if (successStreak < RECOVERY_STREAK) return;
-	successStreak = 0;
-	if (blockLevel > 0) blockLevel -= 1;
-	if (Number.isFinite(maxInFlight)) maxInFlight = maxInFlight + 1 > RECOVERY_MAX_PARALLEL ? Number.POSITIVE_INFINITY : maxInFlight + 1;
+function onCallSuccess(c: RunContext) {
+	if (c.blockLevel === 0 && !Number.isFinite(c.maxInFlight)) return;
+	c.successStreak += 1;
+	if (c.successStreak < RECOVERY_STREAK) return;
+	c.successStreak = 0;
+	if (c.blockLevel > 0) c.blockLevel -= 1;
+	if (Number.isFinite(c.maxInFlight)) c.maxInFlight = c.maxInFlight + 1 > RECOVERY_MAX_PARALLEL ? Number.POSITIVE_INFINITY : c.maxInFlight + 1;
 }
-function onGatewayBlock() {
-	if (Date.now() < blockedUntil) return; // another case already triggered this pause
-	successStreak = 0;
-	blockLevel += 1;
-	const pause = Math.min(BLOCK_BASE_PAUSE_MS * Math.pow(2, blockLevel - 1), BLOCK_MAX_PAUSE_MS);
-	blockedUntil = Date.now() + pause;
-	maxInFlight = Math.max(1, Math.min(Number.isFinite(maxInFlight) ? maxInFlight - 1 : 3, 3));
-	const msg = `The SIS gateway blocked requests (403). Pausing all cases for ${Math.round(pause / 1000)}s and limiting parallel requests to ${maxInFlight}.`;
-	try { if (throttleNotifier) throttleNotifier(msg); } catch (e) {}
+function onGatewayBlock(c: RunContext) {
+	if (Date.now() < c.blockedUntil) return; // another case already triggered this pause
+	c.successStreak = 0;
+	c.blockLevel += 1;
+	const pause = Math.min(BLOCK_BASE_PAUSE_MS * Math.pow(2, c.blockLevel - 1), BLOCK_MAX_PAUSE_MS);
+	c.blockedUntil = Date.now() + pause;
+	c.maxInFlight = Math.max(1, Math.min(Number.isFinite(c.maxInFlight) ? c.maxInFlight - 1 : 3, 3));
+	const msg = `The SIS gateway blocked requests (403). Pausing all cases for ${Math.round(pause / 1000)}s and limiting parallel requests to ${c.maxInFlight}.`;
+	try { if (c.throttleNotifier) c.throttleNotifier(msg); } catch (e) {}
 }
 
 // Runs one API call with: Stop support, gateway-block pause + retry, and retry on dropped connections.
 export async function withResilience<T>(call: () => Promise<T>, maxNetworkAttempts: number): Promise<T> {
+	const c = currentContext();
 	let networkAttempts = 0;
 	let blockAttempts = 0;
 	for (;;) {
-		await waitForGate();
-		await acquireSlot();
+		await waitForGate(c);
+		await acquireSlot(c);
 		try {
 			const result = await call();
-			onCallSuccess();
+			onCallSuccess(c);
 			return result;
 		} catch (err: any) {
-			if (runCancelled) throw stoppedError();
+			if (c.cancelled) throw stoppedError();
 			if (isGatewayBlock(err)) {
 				blockAttempts += 1;
 				if (blockAttempts > BLOCK_MAX_ATTEMPTS) throw err;
-				onGatewayBlock();
+				onGatewayBlock(c);
 				continue;
 			}
 			const retryable = err && !err.response && RETRYABLE_NETWORK_CODES.has(String(err.code || ''));
@@ -280,7 +301,7 @@ export async function withResilience<T>(call: () => Promise<T>, maxNetworkAttemp
 			if (!retryable || networkAttempts >= maxNetworkAttempts) throw err;
 			await sleepMs(500 * networkAttempts + Math.floor(Math.random() * 400));
 		} finally {
-			inFlight = Math.max(0, inFlight - 1);
+			c.inFlight = Math.max(0, c.inFlight - 1);
 		}
 	}
 }
